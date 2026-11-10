@@ -75,15 +75,13 @@ public partial class MainViewModel
 	/// <summary>Open a voiced book in the player. Nothing goes to Audible: it is not an Audible book.</summary>
 	private async Task<bool> LoadVoicedAsync(VoicedBook book, bool showNowPlaying)
 	{
-		Error = null;
-		NowPlaying?.Dispose();
-		NowPlaying = null;
 		try
 		{
 			if (BookVoice.Platform is not { } voice)
 				throw new NotSupportedException("This device has no voices to read with.");
-			NowPlaying = await NowPlayingViewModel.OpenAsync(voiced.ToLocalBook(book, voice), settings, annotations: null, localAnnotations, listeningLog);
-			NowPlaying.VoiceChanged += choice => voiced.SetVoice(book, choice);
+			if (await OpenPlayerAsync(book.Id, () => NowPlayingViewModel.OpenAsync(voiced.ToLocalBook(book, voice), settings, annotations: null, localAnnotations, listeningLog)) is null)
+				return false;
+			NowPlaying!.VoiceChanged += choice => voiced.SetVoice(book, choice);
 			if (showNowPlaying)
 				CurrentPage = Page.NowPlaying;
 			return true;

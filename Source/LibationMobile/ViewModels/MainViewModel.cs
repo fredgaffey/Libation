@@ -464,6 +464,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[RelayCommand]
 	private void SignOut()
 	{
+		// A book still opening is not wanted either.
+		playersOpened++;
 		NowPlaying?.Dispose();
 		NowPlaying = null;
 		account.SignOut();
@@ -499,12 +501,10 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		if (NowPlaying?.Book.Id != item.Book.Asin)
 		{
-			Error = null;
-			NowPlaying?.Dispose();
-			NowPlaying = null;
 			try
 			{
-				NowPlaying = await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item), settings, annotations, localAnnotations, listeningLog);
+				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
+					return;
 			}
 			catch (Exception ex)
 			{
@@ -762,12 +762,10 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>Open an episode in the player. No Audible sync: Audible knows nothing of podcasts.</summary>
 	private async Task<bool> LoadEpisodeAsync(EpisodeItemViewModel row, bool showNowPlaying)
 	{
-		Error = null;
-		NowPlaying?.Dispose();
-		NowPlaying = null;
 		try
 		{
-			NowPlaying = await NowPlayingViewModel.OpenAsync(await Podcasts.ToLocalBookAsync(row), settings, annotations: null, localAnnotations, listeningLog);
+			if (await OpenPlayerAsync(null, async () => await NowPlayingViewModel.OpenAsync(await Podcasts.ToLocalBookAsync(row), settings, annotations: null, localAnnotations, listeningLog)) is null)
+				return false;
 			if (showNowPlaying)
 				CurrentPage = Page.NowPlaying;
 			return true;
@@ -781,15 +779,55 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	#endregion
 
-	private async Task<bool> LoadAsync(BookItemViewModel item, bool showNowPlaying)
+	/// <summary>
+	/// Counts players opened. Opening takes a few seconds for a streamed book, which fetches its licence first, and a
+	/// second tap meanwhile starts another open: only the latest is kept, so two books can never play over each other.
+	/// </summary>
+	private int playersOpened;
+	/// <summary>The book being opened, so tapping it again while it opens does not open it twice.</summary>
+	private string? openingId;
+
+	/// <summary>Replace the player with the one <paramref name="open"/> makes, stopping the old one first.</summary>
+	/// <param name="id">The book's id, or null to not watch for it being opened twice.</param>
+	/// <returns>The new player; or null if this book is already opening, or something opened since replaced it.</returns>
+	private async Task<NowPlayingViewModel?> OpenPlayerAsync(string? id, Func<Task<NowPlayingViewModel>> open)
 	{
+		if (id is not null && openingId == id)
+			return null;
+		var opened = ++playersOpened;
+		openingId = id;
 		Error = null;
 		NowPlaying?.Dispose();
 		NowPlaying = null;
 		try
 		{
-			NowPlaying = await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog);
-			QueueNextInSeries(NowPlaying, item);
+			var player = await open();
+			if (opened != playersOpened)
+			{
+				player.Dispose();
+				return null;
+			}
+			return NowPlaying = player;
+		}
+		// Replaced while it opened: its failure no longer matters.
+		catch when (opened != playersOpened)
+		{
+			return null;
+		}
+		finally
+		{
+			if (opened == playersOpened)
+				openingId = null;
+		}
+	}
+
+	private async Task<bool> LoadAsync(BookItemViewModel item, bool showNowPlaying)
+	{
+		try
+		{
+			if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
+				return false;
+			QueueNextInSeries(NowPlaying!, item);
 			if (showNowPlaying)
 				CurrentPage = Page.NowPlaying;
 			return true;
