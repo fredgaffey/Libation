@@ -177,8 +177,17 @@
 					</Button>
 					</StackPanel>
 				</Border>
-				<!-- Signing out, at the foot: Audible's account, which the library needs. -->
+				<!-- The sign-in as a file, for Libation on a computer: the same export its Accounts page makes and imports. -->
 				<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,12" Margin="0,18,0,0"
+					Click="ExportAccount_Click">
+					<StackPanel Spacing="2">
+						<TextBlock Text="Export account for Libation" FontSize="15" HorizontalAlignment="Center" Foreground="{StaticResource Lamp}" />
+						<TextBlock x:Name="ExportStatus" Classes="muted" Text="Sign Libation on your computer in with this phone's sign-in" FontSize="12"
+							HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
+					</StackPanel>
+				</Button>
+				<!-- Signing out, at the foot: Audible's account, which the library needs. -->
+				<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,12" Margin="0,4,0,0"
 					Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SignOutCommand}">
 					<StackPanel Spacing="2">
 						<TextBlock Text="Sign out" FontSize="15" HorizontalAlignment="Center" Foreground="{StaticResource Lamp}" />

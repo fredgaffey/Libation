@@ -159,6 +159,13 @@ public class AudibleAccount
 	}
 
 	/// <summary>Forget the account. Downloaded books stay on the device.</summary>
+	/// <summary>The sign-in as a Libation desktop account export, renewed first so the file starts out working.</summary>
+	public async Task<string> ExportAsync()
+	{
+		await GetApiAsync();
+		return AudibleCliAccountImport.Export(identity!.Identity);
+	}
+
 	public void SignOut()
 	{
 		api = null;

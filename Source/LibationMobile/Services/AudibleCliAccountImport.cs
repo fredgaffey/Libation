@@ -76,6 +76,43 @@ public static class AudibleCliAccountImport
 		return locale.Name;
 	}
 
+	/// <summary>
+	/// This phone's sign-in in the same format, for Libation desktop (Settings > Accounts > Import) or audible-cli.
+	/// Mirrors <c>Mkb79Auth.FromAccount</c>. Both then share one device registration, so signing out on either
+	/// ends it for both.
+	/// </summary>
+	public static string Export(Identity identity)
+	{
+		var locale = identity.Locale;
+		return new JObject
+		{
+			["website_cookies"] = new JObject(identity.Cookies.Select(c => new JProperty(c.Key, c.Value.Reveal()))),
+			["adp_token"] = identity.AdpToken.Reveal(),
+			["access_token"] = identity.ExistingAccessToken.Reveal(),
+			["refresh_token"] = identity.RefreshToken.Reveal(),
+			["device_private_key"] = identity.PrivateKey.Reveal(),
+			["store_authentication_cookie"] = new JObject { ["cookie"] = identity.StoreAuthenticationCookie.Reveal() },
+			["device_info"] = new JObject
+			{
+				["device_name"] = identity.DeviceName,
+				["device_serial_number"] = identity.DeviceSerialNumber,
+				["device_type"] = identity.DeviceType,
+			},
+			["customer_info"] = new JObject
+			{
+				["account_pool"] = "Amazon",
+				["user_id"] = identity.AmazonAccountId,
+				["home_region"] = "NA",
+				["name"] = "",
+				["given_name"] = "",
+			},
+			["expires"] = new DateTimeOffset(identity.ExistingAccessToken.Expires).ToUnixTimeMilliseconds() / 1000d,
+			["locale_code"] = locale.CountryCode,
+			["with_username"] = locale.WithUsername,
+			["activation_bytes"] = null,
+		}.ToString();
+	}
+
 	private static string Required(JObject export, string name)
 		=> export.Value<string>(name) is { Length: > 0 } value
 			? value

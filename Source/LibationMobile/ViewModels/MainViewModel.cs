@@ -458,6 +458,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		CurrentPage = Page.Settings;
 	}
 
+	/// <summary>The account as a file Libation desktop can import (Settings > Accounts > Import).</summary>
+	public Task<string> ExportAccountAsync() => account.ExportAsync();
+
 	[RelayCommand]
 	private void SignOut()
 	{
