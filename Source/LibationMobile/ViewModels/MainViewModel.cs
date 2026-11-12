@@ -73,6 +73,27 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[ObservableProperty]
 	private string? error;
 
+	/// <summary>
+	/// Every error shown, one line each, so one seen on the phone can be read later from errors.log. Started afresh past
+	/// a few thousand lines.
+	/// </summary>
+	private readonly string errorLog;
+
+	partial void OnErrorChanged(string? value)
+	{
+		if (value is null)
+			return;
+		try
+		{
+			if (new FileInfo(errorLog) is { Exists: true, Length: > 256 * 1024 })
+				File.Delete(errorLog);
+			File.AppendAllText(errorLog, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}\t{value.ReplaceLineEndings(" ")}\n");
+		}
+		catch (IOException)
+		{
+		}
+	}
+
 	public bool IsSignInPage => CurrentPage == Page.SignIn;
 	public bool IsBrowserPage => CurrentPage == Page.Browser;
 	public bool IsLibraryPage => CurrentPage == Page.Library;
@@ -205,6 +226,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	public MainViewModel(string dataDirectory)
 	{
 		accountDrop = Path.Combine(dataDirectory, "account-import.json");
+		errorLog = Path.Combine(dataDirectory, "errors.log");
 		settings = new MobileSettings(Path.Combine(dataDirectory, "settings.json"));
 		account = new AudibleAccount(Path.Combine(dataDirectory, "audible-identity.json"), settings);
 		annotations = new AudibleAnnotations(account, settings);
@@ -476,18 +498,23 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	#region Library and playback
 
-	/// <summary>Tapping a title: play it if downloaded, start downloading it if not, and stream it while it downloads.</summary>
+	/// <summary>Tapping a title: play it from the phone if it is there, and from Audible as it plays if not.</summary>
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task OpenBook(BookItemViewModel item)
 	{
-		switch (item.State)
-		{
-			// Not on the phone (yet): play it from Audible as it plays. Downloading is the download button's job.
-			case DownloadState.NotDownloaded or DownloadState.Downloading:
-				await StreamBook(item);
-				return;
-		}
+		// Downloading is the download button's job.
+		if (Library.IsOnPhone(item))
+			await PlayDownloaded(item);
+		else
+			await StreamBook(item);
+	}
 
+	/// <summary>
+	/// Play the copy on the phone, without asking Audible for anything: going by the file, not the row, so a book being
+	/// downloaded again still plays the copy it has.
+	/// </summary>
+	private async Task PlayDownloaded(BookItemViewModel item)
+	{
 		if (NowPlaying?.Book.Id != item.Book.Asin && !await LoadAsync(item, showNowPlaying: true))
 			return;
 		CurrentPage = Page.NowPlaying;
@@ -499,12 +526,23 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task StreamBook(BookItemViewModel item)
 	{
+		// The ▶ on a row can be older than the download it now has.
+		if (Library.IsOnPhone(item))
+		{
+			await PlayDownloaded(item);
+			return;
+		}
 		if (NowPlaying?.Book.Id != item.Book.Asin)
 		{
 			try
 			{
 				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
 					return;
+			}
+			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException)
+			{
+				Error = $"{item.Title} could not be streamed: Audible could not be reached, or the connection is too slow. Downloaded books still play. ({ex.Message})";
+				return;
 			}
 			catch (Exception ex)
 			{

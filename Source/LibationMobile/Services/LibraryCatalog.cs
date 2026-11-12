@@ -36,7 +36,7 @@ public record CatalogBook(
 /// </summary>
 public class LibraryCatalog
 {
-	private static readonly HttpClient Http = new();
+	private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
 	private readonly string catalogFile;
 	private readonly string coversDirectory;
@@ -108,9 +108,9 @@ public class LibraryCatalog
 			await File.WriteAllBytesAsync(path, bytes);
 			return bytes;
 		}
-		catch (HttpRequestException)
+		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
 		{
-			// Offline: show the placeholder and try again next time.
+			// Offline, or too slow: show the placeholder and try again next time.
 			return null;
 		}
 	}

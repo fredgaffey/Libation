@@ -656,14 +656,26 @@ public partial class LibraryViewModel : ObservableObject
 	/// <summary>Where a downloaded book's audio file is.</summary>
 	public string BookPath(string asin) => catalog.BookPath(asin);
 
-	public async Task<LocalBook> ToLocalBookAsync(BookItemViewModel item) => new(
-		item.Book.Asin,
-		catalog.BookPath(item.Book.Asin),
-		item.Title,
-		item.Author,
-		item.Book.Narrators,
-		item.Book.Length,
-		await catalog.GetCoverAsync(item.Book));
+	/// <summary>Whether the book's file is on the phone, whatever the row shows: one downloading again still has its old copy.</summary>
+	public bool IsOnPhone(BookItemViewModel item) => catalog.IsDownloaded(item.Book.Asin);
+
+	/// <summary>How long a downloaded book waits for its cover: on a slow connection the book plays without it.</summary>
+	private static readonly TimeSpan CoverWait = TimeSpan.FromSeconds(2);
+
+	public async Task<LocalBook> ToLocalBookAsync(BookItemViewModel item)
+	{
+		byte[]? cover;
+		try
+		{
+			// Still fetched in the background and kept, for next time.
+			cover = await catalog.GetCoverAsync(item.Book).WaitAsync(CoverWait);
+		}
+		catch (TimeoutException)
+		{
+			cover = null;
+		}
+		return new(item.Book.Asin, catalog.BookPath(item.Book.Asin), item.Title, item.Author, item.Book.Narrators, item.Book.Length, cover);
+	}
 
 	/// <summary>The book played from Audible as it is heard, without downloading it.</summary>
 	public async Task<LocalBook> ToStreamedBookAsync(BookItemViewModel item)
