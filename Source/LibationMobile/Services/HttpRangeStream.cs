@@ -123,6 +123,11 @@ public sealed class HttpRangeStream : Stream
 		{
 			throw new ObjectDisposedException(nameof(HttpRangeStream));
 		}
+		catch (AggregateException ex)
+		{
+			// Fetched again at the next read: a failed block is not kept.
+			throw new IOException($"Part of the book could not be fetched: {ex.InnerException?.Message}", ex.InnerException);
+		}
 		finally
 		{
 			Interlocked.Decrement(ref waiting);
@@ -161,8 +166,12 @@ public sealed class HttpRangeStream : Stream
 		if (blocks.TryGetValue(index, out var task))
 		{
 			recent.Remove(index);
-			recent.AddFirst(index);
-			return task;
+			if (!task.IsFaulted && !task.IsCanceled)
+			{
+				recent.AddFirst(index);
+				return task;
+			}
+			// A fetch that failed is not kept: fetched again now.
 		}
 		if (ahead)
 		{
@@ -194,9 +203,10 @@ public sealed class HttpRangeStream : Stream
 		for (var attempt = 0; ; attempt++)
 		{
 			closed.Token.ThrowIfCancellationRequested();
+			var asked = url;
 			try
 			{
-				using var response = await SendAsync(url, userAgent, from, to, closed.Token);
+				using var response = await SendAsync(asked, userAgent, from, to, closed.Token);
 				var bytes = await response.Content.ReadAsByteArrayAsync(closed.Token);
 				if (response.StatusCode == HttpStatusCode.PartialContent && bytes.Length == to - from + 1)
 					return bytes;
@@ -208,7 +218,18 @@ public sealed class HttpRangeStream : Stream
 				Console.WriteLine($"Stream link refused ({ex.StatusCode}), renewing it");
 				if (attempt > 0)
 					await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, 2 * attempt)), closed.Token);
-				url = await renewUrl(closed.Token);
+				// Blocks fetched together are refused together: one new link does for all of them.
+				if (url != asked)
+					continue;
+				try
+				{
+					url = await renewUrl(closed.Token);
+				}
+				catch (Exception renewal) when (!closed.IsCancellationRequested)
+				{
+					// Audible is out of reach too, or slow: try again, as for a dropped connection.
+					Console.WriteLine($"Stream link not renewed, trying again: {renewal.Message}");
+				}
 			}
 			catch (Exception ex) when (ex is HttpRequestException { StatusCode: null or >= HttpStatusCode.InternalServerError } or IOException or TaskCanceledException
 				&& !closed.IsCancellationRequested)

@@ -373,7 +373,8 @@ public partial class NowPlayingViewModel
 		// Only after listening or moving here: otherwise this device's old place would overwrite the Audible app's.
 		if (annotations is not { } service || !settings.SyncPosition || lastLocalActivity is not { } activity || activity.UtcDateTime <= lastRemoteSave)
 			return;
-		lastRemoteSave = DateTime.UtcNow;
+		var previousSave = lastRemoteSave;
+		var sentAt = lastRemoteSave = DateTime.UtcNow;
 		var position = player.Position;
 		_ = Task.Run(async () =>
 		{
@@ -383,7 +384,13 @@ public partial class NowPlayingViewModel
 			}
 			catch (Exception)
 			{
-				// Offline: the position is still saved on this device.
+				// Offline: the position is still saved on this device, and goes at the next chance (leaving the
+				// book or the app, a pause), not only after more listening. Unless a later one went meanwhile.
+				Dispatcher.UIThread.Post(() =>
+				{
+					if (lastRemoteSave == sentAt)
+						lastRemoteSave = previousSave;
+				});
 			}
 		});
 	}

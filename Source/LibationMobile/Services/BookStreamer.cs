@@ -18,8 +18,13 @@ public static class BookStreamer
 {
 	/// <summary>The book, ready to open in the player, reading its sound from Audible as it plays.</summary>
 	/// <param name="getApi">Asked again for a new link, so the sign-in is renewed then if it has run out.</param>
+	/// <summary>How long a book waits for its cover: on a slow connection it plays without it.</summary>
+	private static readonly TimeSpan CoverWait = TimeSpan.FromSeconds(2);
+
 	public static async Task<LocalBook> OpenAsync(Func<Task<Api>> getApi, CatalogBook book, LibraryCatalog catalog, MobileSettings settings, CancellationToken token = default)
 	{
+		// Fetched while the book is: still kept for next time if it comes too late for this one.
+		var cover = catalog.GetCoverAsync(book);
 		var quality = settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal;
 		var license = await (await getApi()).GetDownloadLicenseAsync(book.Asin, quality);
 		// Needed to report the listening position to Audible, as for a download.
@@ -53,9 +58,18 @@ public static class BookStreamer
 			whole.AddChapter(book.Title, audio.Duration);
 			chapters = whole.Chapters.ToList();
 		}
+		byte[]? coverBytes;
+		try
+		{
+			coverBytes = await cover.WaitAsync(CoverWait, token);
+		}
+		catch (TimeoutException)
+		{
+			coverBytes = null;
+		}
 		var opened = false;
 		return new LocalBook(book.Asin, catalog.BookPath(book.Asin), book.Title, book.Authors, book.Narrators, book.Length,
-			await catalog.GetCoverAsync(book), chapters,
+			coverBytes, chapters,
 			OpenSource: () =>
 			{
 				// The network stream is read once: opening the book again streams it again.

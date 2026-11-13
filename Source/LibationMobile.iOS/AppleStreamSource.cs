@@ -25,6 +25,9 @@ public sealed class AppleStreamSource : IWaitingSource, IReadsAhead
 	private readonly long lengthFrames;
 	private readonly IArrivingStream? arriving;
 	private long frame;
+	/// <summary>Held while decoding, so closing the book waits for a read in progress before freeing the decoder.</summary>
+	private readonly object reading = new();
+	private bool disposed;
 
 	public bool IsWaiting { get; private set; }
 
@@ -71,7 +74,13 @@ public sealed class AppleStreamSource : IWaitingSource, IReadsAhead
 		}
 	}
 
-	public unsafe int Read(Span<float> samples)
+	public int Read(Span<float> samples)
+	{
+		lock (reading)
+			return disposed ? 0 : ReadDecoded(samples);
+	}
+
+	private unsafe int ReadDecoded(Span<float> samples)
 	{
 		IsWaiting = arriving is not null && frame < lengthFrames && !arriving.IsReady(TimeSpan.FromSeconds((double)frame / SampleRate));
 		if (IsWaiting)
@@ -97,20 +106,38 @@ public sealed class AppleStreamSource : IWaitingSource, IReadsAhead
 			}
 		}
 		frame += written;
+		// Nothing decoded before the end: a read from the network failed. Wait and try again from here, rather than
+		// end the book in the middle.
+		if (written == 0 && frame < lengthFrames && arriving is not null)
+		{
+			IsWaiting = true;
+			decoder.Seek(frame);
+		}
 		return written * Channels;
 	}
 
 	public long Seek(TimeSpan position)
 	{
-		frame = Math.Clamp((long)(position.TotalSeconds * SampleRate), 0, lengthFrames);
-		decoder.Seek(frame);
-		return frame;
+		lock (reading)
+		{
+			frame = Math.Clamp((long)(position.TotalSeconds * SampleRate), 0, lengthFrames);
+			if (!disposed)
+				decoder.Seek(frame);
+			return frame;
+		}
 	}
 
 	public void Dispose()
 	{
-		decoder.Dispose();
-		file.Dispose();
+		// Closing the stream first ends a read waiting on the network, which would otherwise hold the lock until the
+		// signal came back; the decoder is then freed once no read is using it.
+		file.CloseStream();
+		lock (reading)
+		{
+			disposed = true;
+			decoder.Dispose();
+			file.Dispose();
+		}
 	}
 
 	/// <summary>
@@ -174,6 +201,9 @@ public sealed class AppleStreamSource : IWaitingSource, IReadsAhead
 
 		[UnmanagedCallersOnly]
 		private static long SizeProc(nint client) => ((StreamAudioFile)GCHandle.FromIntPtr(client).Target!).stream.Length;
+
+		/// <summary>Stop reading: a read waiting for bytes fails at once, and later ones too.</summary>
+		public void CloseStream() => stream.Dispose();
 
 		public void Dispose()
 		{

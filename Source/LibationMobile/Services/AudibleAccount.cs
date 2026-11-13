@@ -38,11 +38,15 @@ public class AudibleAccount
 
 	/// <summary>
 	/// The hourly access token is renewed this long before it runs out, here rather than by AudibleApi: when its own
-	/// renewal fails, even for want of signal, AudibleApi unregisters the phone from the account and blanks the saved
-	/// tokens, and only signing in again brings them back. Renewed ahead, a token handed out outlasts what it is for.
+	/// renewal fails, AudibleApi tries to unregister the phone, and if Amazon (or anything answering in its place, as a
+	/// Wi-Fi login page can) accepts that, it blanks the saved tokens and only signing in again brings them back. With no
+	/// signal at all the unregistering fails too and nothing is lost. Renewed ahead, a token handed out outlasts what it
+	/// is for.
 	/// </summary>
 	private static readonly TimeSpan RenewAhead = TimeSpan.FromMinutes(15);
 	private const int RENEW_ATTEMPTS = 4;
+	/// <summary>One renewal attempt given up after this: on a crawling connection it could otherwise take minutes, while everything else that needs Audible waits.</summary>
+	private static readonly TimeSpan RenewTimeout = TimeSpan.FromSeconds(15);
 
 	public AudibleAccount(string identityFile, MobileSettings settings)
 	{
@@ -130,10 +134,10 @@ public class AudibleAccount
 		{
 			try
 			{
-				identity.Update(await authorize.RefreshAccessTokenAsync(identity.RefreshToken));
+				identity.Update(await authorize.RefreshAccessTokenAsync(identity.RefreshToken).WaitAsync(RenewTimeout));
 				return;
 			}
-			catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+			catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or TimeoutException)
 			{
 				if (attempt == RENEW_ATTEMPTS)
 				{
@@ -158,7 +162,6 @@ public class AudibleAccount
 		}
 	}
 
-	/// <summary>Forget the account. Downloaded books stay on the device.</summary>
 	/// <summary>The sign-in as a Libation desktop account export, renewed first so the file starts out working.</summary>
 	public async Task<string> ExportAsync()
 	{
@@ -166,6 +169,7 @@ public class AudibleAccount
 		return AudibleCliAccountImport.Export(identity!.Identity);
 	}
 
+	/// <summary>Forget the account. Downloaded books stay on the device.</summary>
 	public void SignOut()
 	{
 		api = null;
