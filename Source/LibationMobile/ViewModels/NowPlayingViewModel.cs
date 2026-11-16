@@ -228,27 +228,55 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 	private DateTime lastSaved = DateTime.MinValue;
 	private bool disposed;
 
+	/// <summary>
+	/// Every player not yet closed. On 2026-11-17 nine players of one book played over each other: each had been the
+	/// player and was replaced without being closed, and their timers and lock-screen buttons kept them going unseen.
+	/// </summary>
+	private static readonly List<NowPlayingViewModel> unclosed = [];
+
+	/// <summary>Close every player but <paramref name="keep"/>, so only one can ever be heard.</summary>
+	public static void CloseAllExcept(NowPlayingViewModel? keep)
+	{
+		foreach (var other in unclosed.ToList())
+			if (other != keep)
+				other.Dispose();
+	}
+
+	/// <summary>Closed: it plays no more and cannot be the player again.</summary>
+	public bool IsClosed => disposed;
+
 	private NowPlayingViewModel(LocalBook book, AudioFilePlayer player, IReadOnlyList<Chapter> chapters, MobileSettings settings, AudibleAnnotations? annotations, LocalAnnotations? localAnnotations)
 	{
 		Book = book;
 		this.player = player;
 		this.settings = settings;
-		Chapters = chapters;
-		ChapterRows = chapters.Select((c, i) => new ChapterRowViewModel(i + 1, c)).ToList();
-		Cover = LoadCover(book.Cover, 900);
+		unclosed.Add(this);
+		try
+		{
+			Chapters = chapters;
+			ChapterRows = chapters.Select((c, i) => new ChapterRowViewModel(i + 1, c)).ToList();
+			Cover = LoadCover(book.Cover, 900);
 
-		// Each book keeps its own speed; one not played before starts at the speed last used.
-		player.Speed = settings.GetBookSpeed(book.Id) ?? settings.Speed;
-		player.PlaybackEnded += (_, _) => Dispatcher.UIThread.Post(OnPlaybackEnded);
-		if (settings.GetPosition(book.Id) is TimeSpan saved && saved < Duration - FinishedThreshold)
-			player.Seek(saved);
+			// Each book keeps its own speed; one not played before starts at the speed last used.
+			player.Speed = settings.GetBookSpeed(book.Id) ?? settings.Speed;
+			player.PlaybackEnded += (_, _) => Dispatcher.UIThread.Post(OnPlaybackEnded);
+			if (settings.GetPosition(book.Id) is TimeSpan saved && saved < Duration - FinishedThreshold)
+				player.Seek(saved);
 
-		timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) => Update());
-		timer.Start();
-		Update();
-		StartAnnotations(annotations, localAnnotations);
-		StartMediaSession();
-		UpdateRampText();
+			timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) => Update());
+			timer.Start();
+			Update();
+			StartAnnotations(annotations, localAnnotations);
+			StartMediaSession();
+			UpdateRampText();
+		}
+		catch
+		{
+			// Half made, with its timer and lock-screen buttons already live: nobody holds it, so close it here.
+			try { Dispose(); }
+			catch { /* the failure to report is the one that stopped it opening */ }
+			throw;
+		}
 	}
 
 	/// <param name="annotations">Position sync with Audible. Null plays without syncing.</param>
@@ -543,15 +571,24 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 		if (disposed)
 			return;
 		disposed = true;
-		timer.Stop();
-		statusTimer?.Stop();
-		StopMediaSession();
-		EndSession();
-		EndCheckIns();
-		SavePosition();
-		PushPosition();
-		player.Dispose();
-		Cover?.Dispose();
+		unclosed.Remove(this);
+		try
+		{
+			// Null when the constructor failed before making it.
+			timer?.Stop();
+			statusTimer?.Stop();
+			StopMediaSession();
+			EndSession();
+			EndCheckIns();
+			SavePosition();
+			PushPosition();
+		}
+		finally
+		{
+			// Whatever failed above, the audio stops.
+			player.Dispose();
+			Cover?.Dispose();
+		}
 		GC.SuppressFinalize(this);
 	}
 }

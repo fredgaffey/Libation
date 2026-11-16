@@ -691,6 +691,10 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>Keep the playing book's library row in step with playback, not just with the last save.</summary>
 	partial void OnNowPlayingChanged(NowPlayingViewModel? oldValue, NowPlayingViewModel? newValue)
 	{
+		// One player at a time, whatever path replaced it: a player replaced but left open plays on over the new one.
+		if (oldValue is not null && oldValue != newValue)
+			oldValue.Dispose();
+		NowPlayingViewModel.CloseAllExcept(newValue);
 		if (newValue is not null)
 		{
 			newValue.Experiments = Experiments;
@@ -840,7 +844,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		try
 		{
 			var player = await open();
-			if (opened != playersOpened)
+			// Also closed if something cleared the player while this one opened.
+			if (opened != playersOpened || player.IsClosed)
 			{
 				player.Dispose();
 				return null;
