@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace LibationMobile.Services;
 
@@ -91,6 +92,10 @@ public static class StartupLog
 	private static DateTime ProcessStart()
 	{
 		var now = DateTime.UtcNow;
+		// Process.StartTime is not there on iOS: ask the kernel, as it keeps it for every process.
+		if ((OperatingSystem.IsIOS() || OperatingSystem.IsMacOS()) && KernelStartTime() is DateTime kernel
+			&& now - kernel > TimeSpan.Zero && now - kernel < TimeSpan.FromMinutes(5))
+			return kernel;
 		try
 		{
 			var started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
@@ -101,5 +106,32 @@ public static class StartupLog
 		{
 		}
 		return now;
+	}
+
+	[DllImport("libc", SetLastError = true)]
+	private static extern unsafe int sysctl(int* name, uint namelen, void* oldp, nuint* oldlenp, void* newp, nuint newlen);
+
+	/// <summary>
+	/// The process's start from sysctl(KERN_PROC_PID): a kinfo_proc, whose first field, kp_proc.p_starttime, is a
+	/// timeval (seconds, then microseconds) on 64-bit Apple systems.
+	/// </summary>
+	private static unsafe DateTime? KernelStartTime()
+	{
+		try
+		{
+			const int CTL_KERN = 1, KERN_PROC = 14, KERN_PROC_PID = 1, KINFO_PROC_SIZE = 648;
+			var mib = stackalloc int[] { CTL_KERN, KERN_PROC, KERN_PROC_PID, Environment.ProcessId };
+			var info = stackalloc byte[KINFO_PROC_SIZE];
+			nuint size = KINFO_PROC_SIZE;
+			if (sysctl(mib, 4, info, &size, null, 0) != 0 || size < 16)
+				return null;
+			var seconds = *(long*)info;
+			var microseconds = *(int*)(info + 8);
+			return DateTime.UnixEpoch.AddSeconds(seconds).AddTicks(microseconds * 10L);
+		}
+		catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+		{
+			return null;
+		}
 	}
 }
