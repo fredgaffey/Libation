@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace LibationMobile.ViewModels;
@@ -225,21 +226,25 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	public MainViewModel(string dataDirectory)
 	{
+		StartupLog.WriteTo(dataDirectory);
 		accountDrop = Path.Combine(dataDirectory, "account-import.json");
 		errorLog = Path.Combine(dataDirectory, "errors.log");
 		settings = new MobileSettings(Path.Combine(dataDirectory, "settings.json"));
+		StartupLog.Mark("settings");
 		account = new AudibleAccount(Path.Combine(dataDirectory, "audible-identity.json"), settings);
 		annotations = new AudibleAnnotations(account, settings);
 		store = new AudibleSeries(account);
 		pdfs = new BookPdfs(dataDirectory, store);
 		Experiments = new Experiments(dataDirectory);
 		Events = new ListeningEvents(dataDirectory);
+		StartupLog.Mark("experiments");
 		Settings = new SettingsViewModel(settings, () => NowPlaying?.SettingsChanged(), speed => { if (NowPlaying is { } np) np.Speed = speed; })
 		{
 			currentSpeed = () => (float)(NowPlaying?.Speed ?? settings.Speed)
 		};
 		localAnnotations = new LocalAnnotations(Path.Combine(dataDirectory, "annotations.json"));
 		listeningLog = new ListeningLog(Path.Combine(dataDirectory, "listening-log.json"));
+		StartupLog.Mark("listening log");
 		// Last night's sleep, if a watch has synced it to Apple Health since: where in each book it began.
 		if (settings.UseHealthSleep && ListeningContext.Platform is { } sleepContext)
 		{
@@ -272,11 +277,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		Transcripts = new TranscriptJobs(new BookTranscripts(dataDirectory), catalog.BookPath);
 		Library = new LibraryViewModel(catalog, account, new BookDownloader(catalog, settings), settings, annotations, listeningLog, pdfs);
 		catalogForLog = Library;
+		StartupLog.Mark("library model");
 		Podcasts = new PodcastsViewModel(new PodcastLibrary(dataDirectory), settings);
 		Podcasts.PlayRequested += row => _ = PlayEpisodeAsync(row);
 		Podcasts.DownloadsChanged += RefreshDownloads;
 		Podcasts.DownloadsChanged += RefreshPlayableBooks;
 		StartVoiced(dataDirectory);
+		StartupLog.Mark("podcasts and voiced");
 		Library.PropertyChanged += (_, e) =>
 		{
 			if (e.PropertyName != nameof(LibraryViewModel.Books))
@@ -318,10 +325,12 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		if (!account.IsSignedIn)
 		{
 			CurrentPage = Page.SignIn;
+			StartupLog.Finish("sign-in page");
 			return;
 		}
 
 		await Library.LoadAsync();
+		StartupLog.Mark("library");
 		SharedDocuments.Handle(OpenSharedDocument);
 
 		// A book asked for on the widget or by Siri, which may be what started the app.
@@ -332,6 +341,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			if (widget.TakePendingOpen() is { } pending)
 			{
 				OpenFromWidget(pending.Id, pending.Play);
+				StartupLog.Finish("opened from widget");
 				return;
 			}
 		}
@@ -339,7 +349,10 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 #if DEBUG
 		// Tests on the real phone while another app plays: no book loaded, so nothing here touches the audio.
 		if (Environment.GetEnvironmentVariable("LIBATION_NO_RESTORE") is { Length: > 0 })
+		{
+			StartupLog.Finish("no restore");
 			return;
+		}
 #endif
 		// Put the last book back in the mini player, paused, so one tap resumes it.
 		if (Library.Find(settings.LastBookId) is { IsDownloaded: true } last)
@@ -348,6 +361,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			await LoadEpisodeAsync(lastEpisode, showNowPlaying: false);
 		else if (voiced.Find(settings.LastBookId) is { } lastVoiced)
 			await LoadVoicedAsync(lastVoiced, showNowPlaying: false);
+		StartupLog.Finish("last book");
 	}
 
 	/// <summary>Shows a book in the player, and plays it if asked (Siri's "play Dune"); a recent book on the widget only opens.</summary>
@@ -522,6 +536,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			NowPlaying.PlayPause();
 	}
 
+	/// <summary>How long a streamed book may take to open before giving up: Audible not answering, or no signal.</summary>
+	private static readonly TimeSpan StreamOpenLimit = TimeSpan.FromSeconds(25);
+
 	/// <summary>Play a book that is not downloaded, reading it from Audible as it plays.</summary>
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task StreamBook(BookItemViewModel item)
@@ -534,12 +551,14 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		}
 		if (NowPlaying?.Book.Id != item.Book.Asin)
 		{
+			// Audible sometimes does not answer at all: say so, rather than leave the book opening for good.
+			using var limit = new CancellationTokenSource(StreamOpenLimit);
 			try
 			{
-				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
+				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item, limit.Token), settings, annotations, localAnnotations, listeningLog)) is null)
 					return;
 			}
-			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException)
+			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException)
 			{
 				Error = $"{item.Title} could not be streamed: Audible could not be reached, or the connection is too slow. Downloaded books still play. ({ex.Message})";
 				return;

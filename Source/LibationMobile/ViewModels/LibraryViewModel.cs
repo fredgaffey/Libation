@@ -678,8 +678,8 @@ public partial class LibraryViewModel : ObservableObject
 	}
 
 	/// <summary>The book played from Audible as it is heard, without downloading it.</summary>
-	public async Task<LocalBook> ToStreamedBookAsync(BookItemViewModel item)
-		=> await BookStreamer.OpenAsync(account.GetApiAsync, item.Book, catalog, settings);
+	public async Task<LocalBook> ToStreamedBookAsync(BookItemViewModel item, CancellationToken token)
+		=> await BookStreamer.OpenAsync(account.GetApiAsync, item.Book, catalog, settings, token);
 
 	public Task<byte[]?> GetCoverBytesAsync(BookItemViewModel item) => catalog.GetCoverAsync(item.Book);
 

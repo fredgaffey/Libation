@@ -28,13 +28,26 @@ public sealed class AudioFilePlayer : IDisposable
 	/// <summary>Playback speed, clamped to [<see cref="MIN_SPEED"/>, <see cref="MAX_SPEED"/>].</summary>
 	public float Speed
 	{
-		get => stretcher.Speed;
+		get
+		{
+			lock (pendingLocker)
+				return pendingSpeed ?? stretcher.Speed;
+		}
 		set
 		{
-			lock (locker)
-				stretcher.Speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+			var speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+			if (locker.TryEnter())
+			{
+				try { stretcher.Speed = speed; }
+				finally { locker.Exit(); }
+			}
+			else
+			{
+				lock (pendingLocker)
+					pendingSpeed = speed;
+			}
 			if (source is IReadsAhead ahead)
-				ahead.Speed = stretcher.Speed;
+				ahead.Speed = speed;
 		}
 	}
 
@@ -50,12 +63,24 @@ public sealed class AudioFilePlayer : IDisposable
 	{
 		get
 		{
-			lock (locker)
+			lock (pendingLocker)
+				if (pendingSeek is TimeSpan seeking)
+					return seeking;
+			// Busy decoding, which for a streamed book can mean waiting on Audible: the last answer will do.
+			if (!locker.TryEnter())
+				return new TimeSpan(Interlocked.Read(ref lastPositionTicks));
+			try
 			{
 				// Frames handed to the speed changer but not yet heard, and its output queued in the device.
 				var unheard = stretcher.BufferedSourceFrames + (long)(output.BufferedFrames * stretcher.Speed);
 				var frame = Math.Max(0, sourceFrame - unheard);
-				return source is ILiveSource live ? live.TimeAt(frame) : TimeSpan.FromSeconds(frame / (double)source.SampleRate);
+				var position = source is ILiveSource live ? live.TimeAt(frame) : TimeSpan.FromSeconds(frame / (double)source.SampleRate);
+				Interlocked.Exchange(ref lastPositionTicks, position.Ticks);
+				return position;
+			}
+			finally
+			{
+				locker.Exit();
 			}
 		}
 	}
@@ -68,8 +93,10 @@ public sealed class AudioFilePlayer : IDisposable
 	{
 		get
 		{
-			lock (locker)
-				return syllables.Rate(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(10));
+			if (!locker.TryEnter())
+				return lastSyllableRate;
+			try { return lastSyllableRate = syllables.Rate(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(10)); }
+			finally { locker.Exit(); }
 		}
 	}
 
@@ -82,12 +109,26 @@ public sealed class AudioFilePlayer : IDisposable
 	{
 		get
 		{
-			lock (locker)
-				return syllables.Rate(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(1));
+			if (!locker.TryEnter())
+				return lastSpeechRate;
+			try { return lastSpeechRate = syllables.Rate(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(1)); }
+			finally { locker.Exit(); }
 		}
 	}
 
+	/// <summary>
+	/// Held while decoding, which for a streamed book can wait on the network. Members the screen calls never wait for
+	/// it: they answer from the last values, or leave a change in <see cref="pendingSeek"/> or <see cref="pendingSpeed"/>
+	/// for the decoding thread to make next time.
+	/// </summary>
 	private readonly Lock locker = new();
+	/// <summary>Guards the pending changes only; never held for long.</summary>
+	private readonly Lock pendingLocker = new();
+	private TimeSpan? pendingSeek;
+	private float? pendingSpeed;
+	private long lastPositionTicks;
+	private double? lastSyllableRate;
+	private double? lastSpeechRate;
 	private readonly SyllableCounter syllables;
 	private readonly IPcmSource source;
 	private readonly ITimeStretcher stretcher;
@@ -118,20 +159,52 @@ public sealed class AudioFilePlayer : IDisposable
 
 	public void Play()
 	{
-		lock (locker)
-		{
-			if (endRaised)
-				SeekInternal(TimeSpan.Zero);
-		}
+		if (Volatile.Read(ref endRaised))
+			Seek(TimeSpan.Zero);
 		output.Start();
 	}
 
 	public void Pause() => output.Stop();
 
+	/// <summary>Move to <paramref name="position"/>: now, or if decoding is busy, as soon as it is done.</summary>
 	public void Seek(TimeSpan position)
 	{
-		lock (locker)
-			SeekInternal(position);
+		if (locker.TryEnter())
+		{
+			try
+			{
+				lock (pendingLocker)
+					pendingSeek = null;
+				SeekInternal(position);
+				Interlocked.Exchange(ref lastPositionTicks, position.Ticks);
+			}
+			finally
+			{
+				locker.Exit();
+			}
+		}
+		else
+		{
+			lock (pendingLocker)
+				pendingSeek = position;
+			Interlocked.Exchange(ref lastPositionTicks, position.Ticks);
+		}
+	}
+
+	/// <summary>Make a seek or speed change left while decoding was busy. Called holding <see cref="locker"/>.</summary>
+	private void ApplyPending()
+	{
+		TimeSpan? seek;
+		float? speed;
+		lock (pendingLocker)
+		{
+			(seek, speed) = (pendingSeek, pendingSpeed);
+			(pendingSeek, pendingSpeed) = (null, null);
+		}
+		if (speed is float s)
+			stretcher.Speed = s;
+		if (seek is TimeSpan p)
+			SeekInternal(p);
 	}
 
 	private void SeekInternal(TimeSpan position)
@@ -150,6 +223,7 @@ public sealed class AudioFilePlayer : IDisposable
 	{
 		lock (locker)
 		{
+			ApplyPending();
 			var written = 0;
 			while (written < buffer.Length)
 			{

@@ -109,6 +109,16 @@ public sealed class HttpRangeStream : Stream
 		return ready;
 	}
 
+	/// <summary>
+	/// The longest a read waits for its block once the book plays: the block goes on being fetched, the read fails, and
+	/// the player plays silence until it arrives. Waiting as long as Audible took to answer held the player's lock, and
+	/// the screen, which reads the position four times a second, froze until the app was swiped away.
+	/// </summary>
+	public static readonly TimeSpan PlayingReadWait = TimeSpan.FromSeconds(3);
+
+	/// <summary>How long a read waits for its block. No limit while the book opens, which has a time limit of its own.</summary>
+	public TimeSpan ReadWait { get; set; } = Timeout.InfiniteTimeSpan;
+
 	private byte[] Wait(Task<byte[]> task)
 	{
 		if (task.IsCompletedSuccessfully)
@@ -116,7 +126,8 @@ public sealed class HttpRangeStream : Stream
 		Interlocked.Increment(ref waiting);
 		try
 		{
-			task.Wait(closed.Token);
+			if (!task.Wait(ReadWait, closed.Token))
+				throw new IOException("Audible has not sent this part of the book yet.");
 			return task.Result;
 		}
 		catch (OperationCanceledException)

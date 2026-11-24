@@ -21,6 +21,7 @@ public partial class App : Application
 
 	public override void OnFrameworkInitializationCompleted()
 	{
+		Services.StartupLog.Mark("framework");
 		// Subscribed before the view exists, so a link that started the app is not missed.
 		if (this.TryGetFeature<IActivatableLifetime>() is { } links)
 		{
@@ -67,7 +68,9 @@ public partial class App : Application
 				};
 			}
 		}
-		return new MainView { DataContext = mainViewModel };
+		var view = new MainView { DataContext = mainViewModel };
+		view.Loaded += (_, _) => Services.StartupLog.Shown();
+		return view;
 	}
 
 	private static async System.Threading.Tasks.Task StartAsync(MainViewModel vm)

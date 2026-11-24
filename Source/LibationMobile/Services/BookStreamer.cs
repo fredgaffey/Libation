@@ -26,7 +26,8 @@ public static class BookStreamer
 		// Fetched while the book is: still kept for next time if it comes too late for this one.
 		var cover = catalog.GetCoverAsync(book);
 		var quality = settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal;
-		var license = await (await getApi()).GetDownloadLicenseAsync(book.Asin, quality);
+		// Audible not answering is the caller's time limit, not the HTTP client's hundred seconds.
+		var license = await (await getApi().WaitAsync(token)).GetDownloadLicenseAsync(book.Asin, quality).WaitAsync(token);
 		// Needed to report the listening position to Audible, as for a download.
 		if (license.Acr is string acr)
 			settings.SetContentReference(book.Asin, acr);
@@ -43,7 +44,9 @@ public static class BookStreamer
 		DecryptedAudibleStream audio;
 		try
 		{
-			audio = await Task.Run(() => DecryptedAudibleStream.Open(http, Convert.FromHexString(key), Convert.FromHexString(iv)), token);
+			// Closing the stream is what ends a read waiting on Audible, should the time run out.
+			using (token.Register(http.Dispose))
+				audio = await Task.Run(() => DecryptedAudibleStream.Open(http, Convert.FromHexString(key), Convert.FromHexString(iv)), token);
 		}
 		catch
 		{
@@ -76,7 +79,10 @@ public static class BookStreamer
 				if (opened)
 					throw new InvalidOperationException("This stream has already been opened.");
 				opened = true;
-				return AudioBackend.OpenStream(audio);
+				var source = AudioBackend.OpenStream(audio);
+				// Open: from here a read never waits long, so a silent Audible cannot freeze the player.
+				http.ReadWait = HttpRangeStream.PlayingReadWait;
+				return source;
 			})
 		{ IsStreamed = true };
 	}
