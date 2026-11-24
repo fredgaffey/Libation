@@ -211,6 +211,13 @@ public partial class NowPlayingViewModel
 	/// <summary>A position from another device only wins if it is newer than ours by more than clock jitter, and actually elsewhere.</summary>
 	private static readonly TimeSpan SyncTimeMargin = TimeSpan.FromSeconds(5);
 	private static readonly TimeSpan SyncMinimumDistance = TimeSpan.FromSeconds(10);
+	/// <summary>How long a question to Audible may take before it is dropped, as if offline.</summary>
+	private static readonly TimeSpan AudibleWait = TimeSpan.FromSeconds(10);
+	/// <summary>
+	/// After pressing play, how long Audible has to say where the listener left off elsewhere. A later answer is
+	/// dropped: the place moving a minute into listening, because Audible was slow, loses it.
+	/// </summary>
+	private static readonly TimeSpan PlaySyncWindow = TimeSpan.FromSeconds(4);
 	/// <summary>Two annotations this close together, of the same kind, are the same one seen in two places.</summary>
 	private static readonly TimeSpan SameAnnotationTolerance = TimeSpan.FromSeconds(1);
 	private static readonly TimeSpan StatusDuration = TimeSpan.FromSeconds(6);
@@ -277,10 +284,11 @@ public partial class NowPlayingViewModel
 		lastRemoteCheck = DateTime.UtcNow;
 
 		RemotePosition? remote;
+		var asked = DateTime.UtcNow;
 		syncInProgress = true;
 		try
 		{
-			remote = await annotations.GetPositionAsync(Book.Id);
+			remote = await annotations.GetPositionAsync(Book.Id).WaitAsync(AudibleWait);
 		}
 		catch (Exception)
 		{
@@ -291,7 +299,7 @@ public partial class NowPlayingViewModel
 		{
 			syncInProgress = false;
 		}
-		if (disposed || remote is null || (player.IsPlaying && !whilePlaying))
+		if (disposed || remote is null || (player.IsPlaying && (!whilePlaying || DateTime.UtcNow - asked > PlaySyncWindow)))
 			return;
 
 		// A position at the very start means "not started there", not "rewind to the beginning".
@@ -715,7 +723,7 @@ public partial class NowPlayingViewModel
 			return;
 		try
 		{
-			serverAnnotations = await annotations.GetServerAnnotationsAsync(Book.Id);
+			serverAnnotations = await annotations.GetServerAnnotationsAsync(Book.Id).WaitAsync(AudibleWait);
 		}
 		catch (Exception)
 		{

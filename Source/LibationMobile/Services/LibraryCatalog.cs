@@ -54,6 +54,7 @@ public class LibraryCatalog
 	public string BookPath(string asin) => Path.Combine(BooksDirectory, asin + ".m4b");
 	public string CoverPath(string asin) => Path.Combine(coversDirectory, asin + ".jpg");
 	public bool IsDownloaded(string asin) => File.Exists(BookPath(asin));
+	public bool HasCover(string asin) => File.Exists(CoverPath(asin));
 
 	/// <summary>The library as of the last sync. Empty before the first one.</summary>
 	public async Task<IReadOnlyList<CatalogBook>> LoadAsync()

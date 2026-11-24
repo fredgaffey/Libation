@@ -659,21 +659,14 @@ public partial class LibraryViewModel : ObservableObject
 	/// <summary>Whether the book's file is on the phone, whatever the row shows: one downloading again still has its old copy.</summary>
 	public bool IsOnPhone(BookItemViewModel item) => catalog.IsDownloaded(item.Book.Asin);
 
-	/// <summary>How long a downloaded book waits for its cover: on a slow connection the book plays without it.</summary>
-	private static readonly TimeSpan CoverWait = TimeSpan.FromSeconds(2);
-
+	/// <summary>A downloaded book, opened without waiting on the network: a cover not yet on the phone is fetched for next time.</summary>
 	public async Task<LocalBook> ToLocalBookAsync(BookItemViewModel item)
 	{
-		byte[]? cover;
-		try
-		{
-			// Still fetched in the background and kept, for next time.
-			cover = await catalog.GetCoverAsync(item.Book).WaitAsync(CoverWait);
-		}
-		catch (TimeoutException)
-		{
-			cover = null;
-		}
+		byte[]? cover = null;
+		if (catalog.HasCover(item.Book.Asin))
+			cover = await catalog.GetCoverAsync(item.Book);
+		else
+			_ = catalog.GetCoverAsync(item.Book);
 		return new(item.Book.Asin, catalog.BookPath(item.Book.Asin), item.Title, item.Author, item.Book.Narrators, item.Book.Length, cover);
 	}
 
