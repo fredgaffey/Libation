@@ -281,8 +281,45 @@ public partial class PodcastsViewModel : ObservableObject
 	[ObservableProperty]
 	private bool openShowIsSubscribed;
 
+	/// <summary>Every episode of the open podcast; <see cref="Episodes"/> is those matching the search.</summary>
+	private IReadOnlyList<EpisodeItemViewModel> allEpisodes = [];
+
 	[ObservableProperty]
+	[NotifyPropertyChangedFor(nameof(HasNoEpisodeMatches))]
 	private IReadOnlyList<EpisodeItemViewModel> episodes = [];
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor(nameof(IsSearchingEpisodes), nameof(HasNoEpisodeMatches))]
+	private string? episodeSearchText;
+
+	public bool IsSearchingEpisodes => !string.IsNullOrWhiteSpace(EpisodeSearchText);
+	public bool HasNoEpisodeMatches => IsSearchingEpisodes && Episodes.Count == 0;
+
+	/// <summary>Filtered as you type: the episodes are on the phone already, so nothing is fetched.</summary>
+	partial void OnEpisodeSearchTextChanged(string? value) => FilterEpisodes();
+
+	[RelayCommand]
+	private void ClearEpisodeSearch() => EpisodeSearchText = null;
+
+	private void SetEpisodes(IReadOnlyList<EpisodeItemViewModel> rows)
+	{
+		allEpisodes = rows;
+		FilterEpisodes();
+	}
+
+	/// <summary>As in the library: every word must appear somewhere in the episode's title or description.</summary>
+	private void FilterEpisodes()
+	{
+		if (!IsSearchingEpisodes)
+		{
+			Episodes = allEpisodes;
+			return;
+		}
+		var words = EpisodeSearchText!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+		Episodes = allEpisodes.Where(e => words.All(w =>
+			e.Title.Contains(w, StringComparison.CurrentCultureIgnoreCase)
+			|| (e.Description?.Contains(w, StringComparison.CurrentCultureIgnoreCase) ?? false))).ToList();
+	}
 
 	[ObservableProperty]
 	private bool isLoadingEpisodes;
@@ -293,7 +330,8 @@ public partial class PodcastsViewModel : ObservableObject
 	{
 		OpenShow = show;
 		OpenShowIsSubscribed = show.IsSubscribed;
-		Episodes = [];
+		EpisodeSearchText = null;
+		SetEpisodes([]);
 		if (show.IsSubscribed)
 		{
 			ShowEpisodes(show);
@@ -307,7 +345,7 @@ public partial class PodcastsViewModel : ObservableObject
 			if (OpenShow != show)
 				return;
 			show.Update(fromFeed);
-			Episodes = episodes.Select(e => Row(e, fromFeed.Title)).ToList();
+			SetEpisodes(episodes.Select(e => Row(e, fromFeed.Title)).ToList());
 		}
 		catch (Exception ex)
 		{
@@ -320,10 +358,14 @@ public partial class PodcastsViewModel : ObservableObject
 	}
 
 	[RelayCommand]
-	private void CloseShow() => OpenShow = null;
+	private void CloseShow()
+	{
+		OpenShow = null;
+		EpisodeSearchText = null;
+	}
 
 	private void ShowEpisodes(ShowItemViewModel show)
-		=> Episodes = library.Episodes(show.Show.Id).Select(e => Row(e, show.Title)).ToList();
+		=> SetEpisodes(library.Episodes(show.Show.Id).Select(e => Row(e, show.Title)).ToList());
 
 	private EpisodeItemViewModel Row(PodcastEpisode episode, string showTitle)
 	{

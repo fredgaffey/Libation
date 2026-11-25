@@ -55,7 +55,7 @@
 		</Grid>
 
 		<!-- One podcast: about it, and its episodes. -->
-		<Grid RowDefinitions="Auto,Auto,Auto,*" IsVisible="{Binding Podcasts.IsShowOpen}">
+		<Grid RowDefinitions="Auto,Auto,Auto,Auto,*" IsVisible="{Binding Podcasts.IsShowOpen}">
 			<Grid ColumnDefinitions="Auto,*" Margin="12,4,24,4">
 				<Button Classes="transport" Width="48" Height="48" Command="{Binding Podcasts.CloseShowCommand}" ToolTip.Tip="Back">
 					<PathIcon Data="{StaticResource IconChevronDown}" RenderTransform="rotate(90deg)" />
@@ -81,7 +81,14 @@
 				</Button>
 				<ProgressBar IsIndeterminate="True" IsVisible="{Binding Podcasts.IsLoadingEpisodes}" MinWidth="0" Width="28" VerticalAlignment="Center" Foreground="{StaticResource Lamp}" />
 			</StackPanel>
-			<ListBox Grid.Row="3" Classes="rows" ItemsSource="{Binding Podcasts.Episodes}" Background="Transparent" />
+			<Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="20,0,12,8">
+				<TextBox Text="{Binding Podcasts.EpisodeSearchText}" PlaceholderText="Search episodes" />
+				<Button Grid.Column="1" Classes="quiet" Content="Clear" Padding="10,8" Margin="8,0,0,0"
+					IsVisible="{Binding Podcasts.IsSearchingEpisodes}" Command="{Binding Podcasts.ClearEpisodeSearchCommand}" />
+			</Grid>
+			<TextBlock Grid.Row="4" Margin="20,24,20,0" Classes="muted" Text="No episodes match. Try fewer words." TextWrapping="Wrap"
+				IsVisible="{Binding Podcasts.HasNoEpisodeMatches}" />
+			<ListBox Grid.Row="4" Classes="rows" ItemsSource="{Binding Podcasts.Episodes}" Background="Transparent" />
 		</Grid>
 	</Panel>
 </UserControl>

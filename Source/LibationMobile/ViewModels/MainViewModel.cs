@@ -1082,6 +1082,15 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				break;
 			// "podcasts:term" searches and opens the first podcast; "podcastdl:term" also follows it, downloads its
 			// newest episode and shows Downloads. Neither plays anything.
+			case "episodesearch" when parts.Length > 2:
+				ShowTab("podcasts");
+				Podcasts.SearchText = parts[1];
+				await Podcasts.SearchCommand.ExecuteAsync(null);
+				if (Podcasts.SearchResults.FirstOrDefault() is not { } searched)
+					break;
+				await Podcasts.OpenCommand.ExecuteAsync(searched);
+				Podcasts.EpisodeSearchText = parts[2];
+				break;
 			case "podcasts" or "podcastdl" when parts.Length > 1:
 				ShowTab("podcasts");
 				Podcasts.SearchText = parts[1];
