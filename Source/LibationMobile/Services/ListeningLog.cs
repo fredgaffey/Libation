@@ -62,6 +62,11 @@ public record ListeningSession(
 /// <summary>Where in the book the listener was at a moment in a session.</summary>
 public record ListeningMark(DateTimeOffset At, TimeSpan Position);
 
+/// <summary>The answer to "where was I at 1:30?".</summary>
+/// <param name="At">The moment found: that time of day, on the latest day it was listened around.</param>
+/// <param name="WasPlaying">Playing then; if not, <paramref name="Position"/> is where it had stopped, at <paramref name="StoppedAt"/>.</param>
+public record PlaceAtTime(DateTimeOffset At, TimeSpan Position, bool WasPlaying, DateTimeOffset StoppedAt);
+
 /// <summary>
 /// Listening done somewhere else, as in the Audible app, seen when its place was picked up here: how far the book moved,
 /// and between when. How long it took is not known, only that it was heard by <paramref name="At"/>.
@@ -171,6 +176,36 @@ public class ListeningLog
 				joined.Add(s);
 		}
 		return joined;
+	}
+
+	/// <summary>How far back a time of day is looked for: last night, or a few nights before.</summary>
+	private const int PLACE_DAYS = 14;
+	/// <summary>A time just after a session ended still finds where it stopped, as when the headphones paused it.</summary>
+	private static readonly TimeSpan StoppedReach = TimeSpan.FromHours(6);
+
+	/// <summary>
+	/// Where the book was at <paramref name="timeOfDay"/>, such as when you last remember hearing it before falling
+	/// asleep: the latest such moment, today or on one of the days before, when it was playing, or had stopped not long
+	/// before. Null if it was not listened to around then.
+	/// </summary>
+	/// <param name="sessions">One book's sessions, as saved, not <see cref="Joined"/>: a pause inside a joined one is not playing.</param>
+	public static PlaceAtTime? PlaceAt(IEnumerable<ListeningSession> sessions, TimeSpan timeOfDay, DateTimeOffset now, TimeZoneInfo? zone = null)
+	{
+		zone ??= TimeZoneInfo.Local;
+		var all = sessions.OrderByDescending(s => s.Started).ToList();
+		var today = TimeZoneInfo.ConvertTime(now, zone).Date;
+		for (var day = 0; day < PLACE_DAYS; day++)
+		{
+			var local = today.AddDays(-day) + timeOfDay;
+			var at = new DateTimeOffset(local, zone.GetUtcOffset(local));
+			if (at > now)
+				continue;
+			if (all.FirstOrDefault(s => s.Started <= at && at <= s.Ended) is { } playing)
+				return new PlaceAtTime(at, playing.PositionAt(at), true, playing.Ended);
+			if (all.FirstOrDefault(s => s.Ended < at && at - s.Ended <= StoppedReach) is { } stopped)
+				return new PlaceAtTime(at, stopped.To, false, stopped.Ended);
+		}
+		return null;
 	}
 
 	public void Clear()

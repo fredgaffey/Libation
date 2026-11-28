@@ -701,6 +701,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>The app came back to the front: pick up anything that changed on other devices.</summary>
 	public void OnAppResumed()
 	{
+		NowPlayingViewModel.SetInBackground(false);
 		if (!account.IsSignedIn)
 			return;
 		NowPlaying?.RefreshFromAudible();
@@ -708,7 +709,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	}
 
 	/// <summary>The app is leaving the front: save and report where the listener is.</summary>
-	public void OnAppBackgrounded() => NowPlaying?.OnAppBackgrounded();
+	public void OnAppBackgrounded()
+	{
+		NowPlayingViewModel.SetInBackground(true);
+		NowPlaying?.OnAppBackgrounded();
+	}
 
 	/// <summary>Keep the playing book's library row in step with playback, not just with the last save.</summary>
 	partial void OnNowPlayingChanged(NowPlayingViewModel? oldValue, NowPlayingViewModel? newValue)
@@ -1287,6 +1292,21 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				break;
 			case "annotest" when parts.Length > 1 && Library.Find(parts[1]) is { IsDownloaded: true } book:
 				await RunAnnotationTestAsync(book);
+				break;
+			case "history" when parts.Length > 1:
+				// history:ASIN[:H.MM]: the book's listening history, with a time looked up, as "0.30" for 12:30 am.
+				// The library from its cache, as a simulator with no sign-in has not loaded it.
+				if (Library.Find(parts[1]) is null)
+					await Library.LoadAsync();
+				if (Library.Find(parts[1]) is not { } historyBook)
+					break;
+				await OpenBookCommand.ExecuteAsync(historyBook);
+				if (NowPlaying is null)
+					break;
+				CurrentPage = Page.NowPlaying;
+				NowPlaying.ShowHistoryCommand.Execute(null);
+				if (parts.Length > 2 && parts[2].Split('.') is [var hour, var minute])
+					NowPlaying.FindTime = new TimeSpan(int.Parse(hour), int.Parse(minute), 0);
 				break;
 			case "play" when parts.Length > 1 && Library.Find(parts[1]) is { } item:
 				await OpenBookCommand.ExecuteAsync(item);

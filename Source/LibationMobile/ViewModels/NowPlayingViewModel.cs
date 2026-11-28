@@ -225,6 +225,24 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 	private readonly AudioFilePlayer player;
 	private readonly MobileSettings settings;
 	private readonly DispatcherTimer timer;
+
+	/// <summary>The screen's tick: four times a second, so the time and scrubber move smoothly.</summary>
+	private static readonly TimeSpan ScreenTick = TimeSpan.FromMilliseconds(250);
+	/// <summary>
+	/// With the app in the background, as when the phone is locked overnight, nothing on screen needs updating: the
+	/// bookkeeping (listening counted, sleep, saving the place) works from the time between ticks, so once a second does.
+	/// </summary>
+	private static readonly TimeSpan BackgroundTick = TimeSpan.FromSeconds(1);
+	private static bool inBackground;
+
+	/// <summary>The app left the screen or came back: tick slower or faster.</summary>
+	public static void SetInBackground(bool background)
+	{
+		inBackground = background;
+		foreach (var player in unclosed)
+			if (player.timer is { } t)
+				t.Interval = background ? BackgroundTick : ScreenTick;
+	}
 	private DateTime lastSaved = DateTime.MinValue;
 	private bool disposed;
 
@@ -263,7 +281,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 			if (settings.GetPosition(book.Id) is TimeSpan saved && saved < Duration - FinishedThreshold)
 				player.Seek(saved);
 
-			timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) => Update());
+			timer = new DispatcherTimer(inBackground ? BackgroundTick : ScreenTick, DispatcherPriority.Normal, (_, _) => Update());
 			timer.Start();
 			Update();
 			StartAnnotations(annotations, localAnnotations);

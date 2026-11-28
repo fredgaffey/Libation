@@ -744,7 +744,7 @@
 		</StackPanel>
 	</Grid>
 
-	<!-- This book's listening history: when and where each session went, to find the place again after dozing off. -->
+	<!-- This book's listening history: "where was I at 1:30?", then each sitting by day, with its places to go back to. -->
 	<Grid RowDefinitions="Auto,*" Background="{StaticResource Ink}" IsVisible="{Binding IsHistoryOpen}">
 		<Grid ColumnDefinitions="Auto,*" Margin="12,4,24,4">
 			<Button Classes="transport" Width="48" Height="48" Command="{Binding HideHistoryCommand}" ToolTip.Tip="Close">
@@ -755,41 +755,65 @@
 		<StackPanel Grid.Row="1" Margin="24,32,24,0" Spacing="10" IsVisible="{Binding !HasHistory}">
 			<TextBlock Classes="bookTitle" Text="No listening yet" FontSize="18" />
 			<TextBlock Classes="muted" TextWrapping="Wrap"
-				Text="Each time you listen here, the session is noted: when, and where in the book it started and ended, with a place marked every few minutes. Listening in the Audible app shows here too, once this book picks up the place it reached there." />
+				Text="Each time you listen, it shows here: when, which chapters, and where you started and stopped. If you fall asleep, you can find your place by the time you last remember." />
 		</StackPanel>
 		<ScrollViewer Grid.Row="1" IsVisible="{Binding HasHistory}">
-			<ItemsControl ItemsSource="{Binding History}" Margin="24,4,24,20">
-				<ItemsControl.ItemTemplate>
-					<DataTemplate x:DataType="vm:HistorySessionViewModel">
-						<StackPanel Spacing="4" Margin="0,10,0,10">
-							<StackPanel Orientation="Horizontal" Spacing="8">
-								<TextBlock Text="{Binding Header}" FontSize="15" />
-								<TextBlock Text="Listening" FontSize="11" Foreground="{StaticResource Lamp}" VerticalAlignment="Center" IsVisible="{Binding IsCurrent}" />
-								<TextBlock Text="Audible app" FontSize="11" Foreground="{StaticResource Dust}" VerticalAlignment="Center" IsVisible="{Binding IsElsewhere}" />
-							</StackPanel>
-							<TextBlock Classes="muted" Text="{Binding DetailText}" FontSize="12" />
-							<TextBlock Text="{Binding AsleepText}" FontSize="12" Foreground="{StaticResource Lamp}" TextWrapping="Wrap" IsVisible="{Binding HasAsleep}" />
-							<ItemsControl ItemsSource="{Binding Points}" Margin="0,4,0,0">
-								<ItemsControl.ItemsPanel>
-									<ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
-								</ItemsControl.ItemsPanel>
-								<ItemsControl.ItemTemplate>
-									<DataTemplate x:DataType="vm:HistoryPointViewModel">
-										<Button Classes="quiet" Padding="10,6" Margin="0,0,6,6" Classes.asleep="{Binding IsAsleep}"
-											Command="{Binding $parent[UserControl].((vm:NowPlayingViewModel)DataContext).JumpToHistoryCommand}" CommandParameter="{Binding}">
-											<StackPanel>
-												<TextBlock Text="{Binding TimeText}" FontSize="13" />
-												<TextBlock Classes="muted" Text="{Binding PositionText}" FontSize="11" />
+			<StackPanel Margin="20,4,20,24" Spacing="6">
+				<!-- Find your place by the time you last remember. -->
+				<Border Background="{StaticResource Slate}" CornerRadius="10" Padding="16,14" Margin="0,4,0,10">
+					<StackPanel Spacing="10">
+						<TextBlock Text="Fell asleep?" FontSize="17" FontWeight="SemiBold" />
+						<TextBlock Classes="muted" FontSize="13" TextWrapping="Wrap" Text="Put in the time you last remember hearing, and go back to where the book was then." />
+						<TimePicker SelectedTime="{Binding FindTime}" ClockIdentifier="12HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch" />
+						<TextBlock Text="{Binding FoundText}" FontSize="14" TextWrapping="Wrap" IsVisible="{Binding FoundText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+						<Button Classes="quiet" Padding="14,10" HorizontalAlignment="Left" IsVisible="{Binding HasFoundPlace}" Command="{Binding GoToFoundPlaceCommand}">
+							<TextBlock Text="Go there" Foreground="{StaticResource Lamp}" FontSize="15" />
+						</Button>
+					</StackPanel>
+				</Border>
+
+				<ItemsControl ItemsSource="{Binding History}">
+					<ItemsControl.ItemTemplate>
+						<DataTemplate x:DataType="vm:HistoryDayViewModel">
+							<StackPanel Margin="0,10,0,0">
+								<TextBlock Text="{Binding DayText}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Dust}" Margin="0,0,0,4" />
+								<ItemsControl ItemsSource="{Binding Sessions}">
+									<ItemsControl.ItemTemplate>
+										<DataTemplate x:DataType="vm:HistorySessionViewModel">
+											<StackPanel Spacing="3" Margin="0,8,0,8">
+												<Grid ColumnDefinitions="*,Auto">
+													<TextBlock Text="{Binding TimeText}" FontSize="16" />
+													<TextBlock Grid.Column="1" Text="Listening now" FontSize="12" Foreground="{StaticResource Lamp}" VerticalAlignment="Center" IsVisible="{Binding IsCurrent}" />
+												</Grid>
+												<TextBlock Text="{Binding PlaceText}" FontSize="14" TextWrapping="Wrap" />
+												<TextBlock Classes="muted" Text="{Binding DetailText}" FontSize="12" />
+												<ItemsControl ItemsSource="{Binding Points}" Margin="0,6,0,0">
+													<ItemsControl.ItemsPanel>
+														<ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+													</ItemsControl.ItemsPanel>
+													<ItemsControl.ItemTemplate>
+														<DataTemplate x:DataType="vm:HistoryPointViewModel">
+															<Button Classes="quiet" Padding="10,6" Margin="0,0,6,6"
+																Command="{Binding $parent[UserControl].((vm:NowPlayingViewModel)DataContext).JumpToHistoryCommand}" CommandParameter="{Binding}">
+																<StackPanel>
+																	<TextBlock Text="{Binding Label}" FontSize="13" Foreground="{StaticResource Lamp}" IsVisible="{Binding IsAsleep}" />
+																	<TextBlock Text="{Binding Label}" FontSize="13" IsVisible="{Binding !IsAsleep}" />
+																	<TextBlock Classes="muted" Text="{Binding PlaceText}" FontSize="11" MaxWidth="260" TextTrimming="CharacterEllipsis" />
+																</StackPanel>
+															</Button>
+														</DataTemplate>
+													</ItemsControl.ItemTemplate>
+												</ItemsControl>
+												<Border Height="1" Background="{StaticResource Hairline}" Margin="0,4,0,0" />
 											</StackPanel>
-										</Button>
-									</DataTemplate>
-								</ItemsControl.ItemTemplate>
-							</ItemsControl>
-							<Border Height="1" Background="{StaticResource Hairline}" Margin="0,6,0,0" />
-						</StackPanel>
-					</DataTemplate>
-				</ItemsControl.ItemTemplate>
-			</ItemsControl>
+										</DataTemplate>
+									</ItemsControl.ItemTemplate>
+								</ItemsControl>
+							</StackPanel>
+						</DataTemplate>
+					</ItemsControl.ItemTemplate>
+				</ItemsControl>
+			</StackPanel>
 		</ScrollViewer>
 	</Grid>
 

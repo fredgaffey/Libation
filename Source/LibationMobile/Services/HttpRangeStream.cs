@@ -56,6 +56,8 @@ public sealed class HttpRangeStream : Stream
 	/// <summary>When bytes last arrived, for any block: a slow connection still moving is not a dead one.</summary>
 	public DateTime LastProgress => new(Interlocked.Read(ref lastProgressTicks), DateTimeKind.Utc);
 
+	private void NoteProgress() => Interlocked.Exchange(ref lastProgressTicks, DateTime.UtcNow.Ticks);
+
 	/// <summary>Fetch ahead of the reader. Off while the book opens, so its header is not queued behind audio it may not play.</summary>
 	public bool ReadAheadEnabled { get; set; } = true;
 
@@ -110,7 +112,7 @@ public sealed class HttpRangeStream : Stream
 	}
 
 	/// <summary>The response's body, waiting as long as bytes keep coming, and giving up after <see cref="Stall"/> without one.</summary>
-	private static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int expected, HttpRangeStream? progress, CancellationToken token)
+	private static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int expected, Action? arrived, CancellationToken token)
 	{
 		await using var body = await response.Content.ReadAsStreamAsync(token);
 		using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -131,8 +133,7 @@ public sealed class HttpRangeStream : Stream
 			if (read <= 0)
 				break;
 			done += read;
-			if (progress is not null)
-				Interlocked.Exchange(ref progress.lastProgressTicks, DateTime.UtcNow.Ticks);
+			arrived?.Invoke();
 		}
 		return done == expected ? bytes : bytes[..done];
 	}
@@ -289,7 +290,7 @@ public sealed class HttpRangeStream : Stream
 			try
 			{
 				using var response = await SendAsync(asked, userAgent, from, to, closed.Token);
-				var bytes = await ReadBodyAsync(response, (int)(to - from + 1), this, closed.Token);
+				var bytes = await ReadBodyAsync(response, (int)(to - from + 1), NoteProgress, closed.Token);
 				if (response.StatusCode == HttpStatusCode.PartialContent && bytes.Length == to - from + 1)
 					return bytes;
 				throw new IOException($"Asked for {to - from + 1} bytes, got {bytes.Length}.");
