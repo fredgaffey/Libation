@@ -455,6 +455,7 @@ public partial class LibraryViewModel : ObservableObject
 	public void RemoveDownload(BookItemViewModel item)
 	{
 		catalog.DeleteDownload(item.Book.Asin);
+		downloader.DeletePartial(item.Book.Asin);
 		pdfs?.Delete(item.Book.Asin);
 		settings.SetDownloadTime(item.Book.Asin, null);
 		item.State = DownloadState.NotDownloaded;

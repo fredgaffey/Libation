@@ -19,7 +19,7 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 	public const string SESSION_ID = "io.github.freddygaffey.libation.downloads";
 
 	/// <summary>A finished download whose file has been moved into place, waiting for the app to decrypt it.</summary>
-	private static string CompleteMarker(string path) => path + ".complete";
+	private static string CompleteMarker(string path) => FileTransfer.CompleteMarker(path);
 
 	/// <summary>
 	/// With the app on screen, how long a download may go without a byte before the system's downloader is given up on
@@ -79,18 +79,18 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 				progress((double)task.BytesReceived / task.BytesExpectedToReceive);
 			_ = WatchForStallAsync(task, transfer, token);
 
-			// A cancel keeps nothing: the person asked for the download to stop.
+			// A cancel keeps what has come so far, so downloading again carries on rather than starting over. Removing
+			// the book deletes it.
 			using var registration = token.Register(() =>
 			{
-				task.Cancel();
-				File.Delete(ResumeDataPath(path));
+				_ = CancelKeepingAsync(task, path);
 				transfer.Completion.TrySetCanceled(token);
 			});
 			try
 			{
 				await transfer.Completion.Task;
 			}
-			catch (IOException ex) when (ex is not DownloadStalledException && task.TaskDescription == ResumedDescription(path) && !token.IsCancellationRequested)
+			catch (IOException ex) when (ex is not DownloadStalledException and not DownloadInterruptedException && task.TaskDescription == ResumedDescription(path) && !token.IsCancellationRequested)
 			{
 				// The saved state was refused, often because the link in it has expired: start again with the new link.
 				Console.WriteLine($"Background download could not resume, starting again: {System.IO.Path.GetFileName(path)}");
@@ -100,7 +100,7 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 				_ = WatchForStallAsync(fresh, restarted, token);
 				using var freshRegistration = token.Register(() =>
 				{
-					fresh.Cancel();
+					_ = CancelKeepingAsync(fresh, path);
 					restarted.Completion.TrySetCanceled(token);
 				});
 				await restarted.Completion.Task;
@@ -135,9 +135,10 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 			}
 			if (DateTime.UtcNow - quietSince < StallLimit)
 				continue;
-			Console.WriteLine($"Background download stalled at {bytes} bytes, downloading in the app: {System.IO.Path.GetFileName(transfer.Path)}");
+			Console.WriteLine($"Background download stalled at {bytes} bytes: {System.IO.Path.GetFileName(transfer.Path)}");
+			// Stopped so that what has come is kept: a plain cancel threw it away, and the download began again from nothing.
+			await CancelKeepingAsync(task, transfer.Path);
 			transfer.Completion.TrySetException(new DownloadStalledException());
-			task.Cancel();
 			return;
 		}
 	}
@@ -210,7 +211,26 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 	}
 
 	/// <summary>Where the system's saved state for an interrupted download is kept, so it can carry on rather than restart.</summary>
-	private static string ResumeDataPath(string path) => path + ".resume";
+	private static string ResumeDataPath(string path) => FileTransfer.ResumeDataPath(path);
+
+	/// <summary>Stop a download, keeping its saved state to carry on from later.</summary>
+	private static async Task CancelKeepingAsync(NSUrlSessionDownloadTask task, string path)
+	{
+		try
+		{
+			var cancelled = new TaskCompletionSource<NSData?>(TaskCreationOptions.RunContinuationsAsynchronously);
+			task.Cancel(data => cancelled.TrySetResult(data));
+			if (await cancelled.Task is { Length: > 0 } resumeData)
+			{
+				resumeData.Save(ResumeDataPath(path), atomically: true);
+				Console.WriteLine($"Background download stopped at {task.BytesReceived} bytes, kept to resume: {System.IO.Path.GetFileName(path)}");
+			}
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"Background download not kept: {ex.Message}");
+		}
+	}
 
 	/// <summary>Marks a task carried on from saved state, so a refusal of that state can fall back to a fresh start.</summary>
 	private static string ResumedDescription(string path) => path + "|resumed";
@@ -262,12 +282,16 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 		if (error is null || PathOf(task) is not string path)
 			return;
 		// Stopped by the system, such as on a restart or the app being swiped away: keep what it has so far, to carry on later.
+		var message = $"{error.LocalizedDescription} ({error.Domain} {error.Code})";
 		if (error.UserInfo?[ResumeDataKey] is NSData resumeData)
 		{
 			resumeData.Save(ResumeDataPath(path), atomically: true);
 			Console.WriteLine($"Background download stopped at {task.BytesReceived} bytes, kept to resume: {System.IO.Path.GetFileName(path)}");
+			// Not a refusal of saved state, which would start over: the connection went, and what came is kept.
+			Fail(path, new DownloadInterruptedException(message));
+			return;
 		}
-		Fail(path, new IOException($"{error.LocalizedDescription} ({error.Domain} {error.Code})"));
+		Fail(path, new IOException(message));
 	}
 
 	public override void DidFinishEventsForBackgroundSession(NSUrlSession session)

@@ -80,20 +80,35 @@ public class BookDownloader
 		var encrypted = Path.Combine(catalog.BooksDirectory, book.Asin + ".aaxc");
 		var decrypted = catalog.BookPath(book.Asin) + ".partial";
 
+		// Part downloaded by the app's own downloader before: carried on there. The system's would delete it and start over.
+		var inAppPartial = File.Exists(encrypted) && !File.Exists(FileTransfer.CompleteMarker(encrypted)) && !File.Exists(FileTransfer.ResumeDataPath(encrypted));
 		var transferred = false;
-		if (FileTransfer.Platform is { } transfer && !systemDownloaderStalled)
+		if (FileTransfer.Platform is { } transfer && !systemDownloaderStalled && !inAppPartial)
 		{
-			try
+			void Report(double p) => progress.Report(p * DOWNLOAD_SHARE);
+			var userAgent = DeviceRegistrationProfile.Default.DownloadUserAgent;
+			for (var attempt = 1; !transferred; attempt++)
 			{
-				await transfer.DownloadAsync(new Uri(url), encrypted, DeviceRegistrationProfile.Default.DownloadUserAgent, p => progress.Report(p * DOWNLOAD_SHARE), token);
-				transferred = true;
-			}
-			catch (IOException ex)
-			{
-				// The system's background downloader can be unavailable or stuck; download in the app instead, as before.
-				Console.WriteLine($"Background download of {book.Asin} failed, downloading in the app: {ex.Message}");
-				if (ex is DownloadStalledException)
-					systemDownloaderStalled = true;
+				try
+				{
+					await transfer.DownloadAsync(new Uri(url), encrypted, userAgent, Report, token);
+					transferred = true;
+				}
+				catch (IOException ex) when (!token.IsCancellationRequested)
+				{
+					var kept = File.Exists(FileTransfer.ResumeDataPath(encrypted));
+					Console.WriteLine($"Background download of {book.Asin} stopped ({(kept ? "kept" : "nothing kept")}): {ex.Message}");
+					// No signal: what came is kept, to carry on from. Switching downloader would start it again from nothing.
+					if (kept && !await CanReachAsync(url, token))
+						throw new IOException("There is no connection. What has downloaded is kept, and the download carries on from there when you tap it again.", ex);
+					// Online, so the system's downloader is stuck: once more from where it stopped, as a new download
+					// often gets going, then the app's own, which has to start over.
+					if (kept && attempt == 1)
+						continue;
+					if (ex is DownloadStalledException)
+						systemDownloaderStalled = true;
+					break;
+				}
 			}
 		}
 		if (!transferred)
@@ -168,6 +183,33 @@ public class BookDownloader
 			flat.AddRange(children);
 		}
 		return flat;
+	}
+
+	/// <summary>Whether the download's server answers at all: no answer means no signal, not a stuck downloader.</summary>
+	private static async Task<bool> CanReachAsync(string url, CancellationToken token)
+	{
+		try
+		{
+			using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
+			probe.CancelAfter(TimeSpan.FromSeconds(10));
+			using var request = new HttpRequestMessage(HttpMethod.Get, url);
+			request.Headers.TryAddWithoutValidation("User-Agent", DeviceRegistrationProfile.Default.DownloadUserAgent);
+			request.Headers.Range = new RangeHeaderValue(0, 0);
+			using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, probe.Token);
+			return true;
+		}
+		catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException && !token.IsCancellationRequested)
+		{
+			return false;
+		}
+	}
+
+	/// <summary>Everything kept of a download that stopped part way: deleted with the book, so a download starts afresh.</summary>
+	public void DeletePartial(string asin)
+	{
+		var encrypted = Path.Combine(catalog.BooksDirectory, asin + ".aaxc");
+		foreach (var file in new[] { encrypted, FileTransfer.ResumeDataPath(encrypted), FileTransfer.CompleteMarker(encrypted), PendingPath(asin) })
+			File.Delete(file);
 	}
 
 	/// <summary>A dropped or stalled connection is tried again from where it stopped, a few times, before giving up.</summary>

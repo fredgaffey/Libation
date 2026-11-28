@@ -18,6 +18,9 @@ public interface IFileTransfer
 /// <summary>The platform's downloader received nothing for too long while the app was on screen.</summary>
 public sealed class DownloadStalledException() : IOException("The system downloader stalled.");
 
+/// <summary>The platform's downloader stopped part way, such as when the connection dropped, and kept what it had to carry on from.</summary>
+public sealed class DownloadInterruptedException(string message) : IOException(message);
+
 /// <summary>Asks the platform for time to finish work after the app leaves the screen.</summary>
 public interface IBackgroundWork
 {
@@ -34,6 +37,12 @@ public static class FileTransfer
 	public static IBackgroundWork? BackgroundWork { get; set; }
 
 	public static IDisposable BeginBackgroundWork(string name) => BackgroundWork?.Begin(name) ?? NoWork.Instance;
+
+	/// <summary>The platform downloader's saved state for a download that stopped part way, to carry on from there.</summary>
+	public static string ResumeDataPath(string path) => path + ".resume";
+
+	/// <summary>Marks a file the platform downloader finished while the app was not waiting for it.</summary>
+	public static string CompleteMarker(string path) => path + ".complete";
 
 	private sealed class NoWork : IDisposable
 	{
