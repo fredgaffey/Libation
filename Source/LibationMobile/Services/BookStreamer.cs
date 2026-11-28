@@ -21,13 +21,19 @@ public static class BookStreamer
 	/// <summary>How long a book waits for its cover: on a slow connection it plays without it.</summary>
 	private static readonly TimeSpan CoverWait = TimeSpan.FromSeconds(2);
 
+	/// <summary>
+	/// How long Audible may go without answering, or without sending a byte, while the book opens. A slow connection
+	/// that is still sending is waited for: a fixed limit on the whole opening failed every book over a weak signal.
+	/// </summary>
+	public static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(25);
+
 	public static async Task<LocalBook> OpenAsync(Func<Task<Api>> getApi, CatalogBook book, LibraryCatalog catalog, MobileSettings settings, CancellationToken token = default)
 	{
 		// Fetched while the book is: still kept for next time if it comes too late for this one.
 		var cover = catalog.GetCoverAsync(book);
 		var quality = settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal;
 		// Audible not answering is the caller's time limit, not the HTTP client's hundred seconds.
-		var license = await (await getApi().WaitAsync(token)).GetDownloadLicenseAsync(book.Asin, quality).WaitAsync(token);
+		var license = await (await getApi().WaitAsync(SilenceLimit, token)).GetDownloadLicenseAsync(book.Asin, quality).WaitAsync(SilenceLimit, token);
 		// Needed to report the listening position to Audible, as for a download.
 		if (license.Acr is string acr)
 			settings.SetContentReference(book.Asin, acr);
@@ -42,11 +48,33 @@ public static class BookStreamer
 			return new Uri(renewed.ContentMetadata?.ContentUrl?.OfflineUrl ?? throw new IOException("Audible did not provide a new link to this book."));
 		}, token);
 		DecryptedAudibleStream audio;
+		// Only the header while opening: audio fetched ahead from the start of the file would share a slow connection
+		// with it, and the book may not play from there anyway.
+		http.ReadAheadEnabled = false;
+		var gaveUp = false;
 		try
 		{
-			// Closing the stream is what ends a read waiting on Audible, should the time run out.
-			using (token.Register(http.Dispose))
-				audio = await Task.Run(() => DecryptedAudibleStream.Open(http, Convert.FromHexString(key), Convert.FromHexString(iv)), token);
+			var reading = Task.Run(() => DecryptedAudibleStream.Open(http, Convert.FromHexString(key), Convert.FromHexString(iv)));
+			// Closing the stream is what ends a read waiting on Audible: done when nothing has come for a while.
+			while (!reading.IsCompleted)
+			{
+				await Task.WhenAny(reading, Task.Delay(TimeSpan.FromSeconds(1)));
+				if (!reading.IsCompleted && (token.IsCancellationRequested || DateTime.UtcNow - http.LastProgress > SilenceLimit))
+				{
+					gaveUp = true;
+					http.Dispose();
+					break;
+				}
+			}
+			try
+			{
+				audio = await reading;
+			}
+			catch (ObjectDisposedException) when (gaveUp)
+			{
+				token.ThrowIfCancellationRequested();
+				throw new TimeoutException($"Audible stopped sending for {SilenceLimit.TotalSeconds:0} seconds.");
+			}
 		}
 		catch
 		{
@@ -79,6 +107,7 @@ public static class BookStreamer
 				if (opened)
 					throw new InvalidOperationException("This stream has already been opened.");
 				opened = true;
+				http.ReadAheadEnabled = true;
 				var source = AudioBackend.OpenStream(audio);
 				// Open: from here a read never waits long, so a silent Audible cannot freeze the player.
 				http.ReadWait = HttpRangeStream.PlayingReadWait;

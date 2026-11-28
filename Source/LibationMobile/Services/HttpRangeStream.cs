@@ -23,7 +23,14 @@ public sealed class HttpRangeStream : Stream
 	/// <summary>Fetches ahead at once: enough to fill the read-ahead quickly, few enough that a block wanted now is not queued behind them.</summary>
 	private const int AHEAD_IN_FLIGHT = 4;
 
-	private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+	/// <summary>
+	/// No overall time limit: on a slow connection a block can take minutes and still arrive. A request is given up on
+	/// only when nothing comes for <see cref="Stall"/>; a fixed limit failed every block below about 9 KB/s, for ever.
+	/// </summary>
+	private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+	/// <summary>How long a request may go without a byte before it is tried again.</summary>
+	public static readonly TimeSpan Stall = TimeSpan.FromSeconds(20);
 
 	private readonly string userAgent;
 	/// <summary>A fresh link to the same file, for when the one in use has expired.</summary>
@@ -37,6 +44,20 @@ public sealed class HttpRangeStream : Stream
 	private int waiting;
 	/// <summary>Fetches running for blocks ahead of the reader, not yet asked for. Under the lock.</summary>
 	private int aheadInFlight;
+	/// <summary>Filling the read-ahead in one burst, after it ran down to <see cref="REFILL_SHARE"/>. Under the lock.</summary>
+	private bool refilling = true;
+	/// <summary>
+	/// The read-ahead is topped up only once it is down to this share, then filled in one go: the phone's radio sleeps
+	/// between bursts, rather than staying awake for a block every few seconds.
+	/// </summary>
+	private const double REFILL_SHARE = 0.6;
+	private long lastProgressTicks = DateTime.UtcNow.Ticks;
+
+	/// <summary>When bytes last arrived, for any block: a slow connection still moving is not a dead one.</summary>
+	public DateTime LastProgress => new(Interlocked.Read(ref lastProgressTicks), DateTimeKind.Utc);
+
+	/// <summary>Fetch ahead of the reader. Off while the book opens, so its header is not queued behind audio it may not play.</summary>
+	public bool ReadAheadEnabled { get; set; } = true;
 
 	/// <summary>How far ahead of the reader to fetch. Kept in memory, so 15 minutes at 5x is around 80 MB.</summary>
 	public long ReadAheadBytes { get; set; } = 8 * BLOCK_SIZE;
@@ -62,7 +83,7 @@ public sealed class HttpRangeStream : Stream
 		using var response = await SendAsync(url, userAgent, 0, BLOCK_SIZE - 1, token);
 		if (response.StatusCode != HttpStatusCode.PartialContent || response.Content.Headers.ContentRange?.Length is not long length)
 			throw new IOException("The server does not allow playing this book without downloading it.");
-		var first = await response.Content.ReadAsByteArrayAsync(token);
+		var first = await ReadBodyAsync(response, (int)Math.Min(BLOCK_SIZE, length), null, token);
 		return new HttpRangeStream(url, userAgent, renewUrl, length, first);
 	}
 
@@ -71,11 +92,49 @@ public sealed class HttpRangeStream : Stream
 		using var request = new HttpRequestMessage(HttpMethod.Get, url);
 		request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
 		request.Headers.Range = new RangeHeaderValue(from, to);
-		var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+		using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+		stall.CancelAfter(Stall);
+		HttpResponseMessage response;
+		try
+		{
+			response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+		}
+		catch (OperationCanceledException) when (!token.IsCancellationRequested)
+		{
+			throw new IOException("Audible did not answer.");
+		}
 		if (response.IsSuccessStatusCode)
 			return response;
 		response.Dispose();
 		throw new HttpRequestException($"The server answered {(int)response.StatusCode}.", null, response.StatusCode);
+	}
+
+	/// <summary>The response's body, waiting as long as bytes keep coming, and giving up after <see cref="Stall"/> without one.</summary>
+	private static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int expected, HttpRangeStream? progress, CancellationToken token)
+	{
+		await using var body = await response.Content.ReadAsStreamAsync(token);
+		using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+		var bytes = new byte[expected];
+		var done = 0;
+		while (done < expected)
+		{
+			stall.CancelAfter(Stall);
+			int read;
+			try
+			{
+				read = await body.ReadAsync(bytes.AsMemory(done), stall.Token);
+			}
+			catch (OperationCanceledException) when (!token.IsCancellationRequested)
+			{
+				throw new IOException($"The connection stalled after {done} of {expected} bytes.");
+			}
+			if (read <= 0)
+				break;
+			done += read;
+			if (progress is not null)
+				Interlocked.Exchange(ref progress.lastProgressTicks, DateTime.UtcNow.Ticks);
+		}
+		return done == expected ? bytes : bytes[..done];
 	}
 
 	/// <summary>Read from <paramref name="at"/> without moving the stream's position. Safe from any thread.</summary>
@@ -151,10 +210,22 @@ public sealed class HttpRangeStream : Stream
 		{
 			var task = Fetch(index, ahead: false);
 			var aheadBlocks = Math.Max(1, ReadAheadBytes / BLOCK_SIZE);
-			if (readAhead)
-				for (var next = index + 1; next <= index + aheadBlocks && next * BLOCK_SIZE < Length && aheadInFlight < AHEAD_IN_FLIGHT; next++)
-					if (!blocks.ContainsKey(next))
-						Fetch(next, ahead: true);
+			if (readAhead && ReadAheadEnabled)
+			{
+				// Held or on the way, without a gap: what plays through a patch without signal.
+				var held = 0L;
+				while (held < aheadBlocks && (index + held + 1) * BLOCK_SIZE < Length && blocks.ContainsKey(index + held + 1))
+					held++;
+				var toEnd = (Length - 1) / BLOCK_SIZE - index;
+				if (held >= Math.Min(aheadBlocks, toEnd))
+					refilling = false;
+				else if (held <= aheadBlocks * REFILL_SHARE)
+					refilling = true;
+				if (refilling)
+					for (var next = index + 1; next <= index + aheadBlocks && next * BLOCK_SIZE < Length && aheadInFlight < AHEAD_IN_FLIGHT; next++)
+						if (!blocks.ContainsKey(next))
+							Fetch(next, ahead: true);
+			}
 			// Least recently used first out, but never the one asked for or those ahead of it.
 			for (var node = recent.Last; recent.Count > KEEP + aheadBlocks && node is not null;)
 			{
@@ -218,7 +289,7 @@ public sealed class HttpRangeStream : Stream
 			try
 			{
 				using var response = await SendAsync(asked, userAgent, from, to, closed.Token);
-				var bytes = await response.Content.ReadAsByteArrayAsync(closed.Token);
+				var bytes = await ReadBodyAsync(response, (int)(to - from + 1), this, closed.Token);
 				if (response.StatusCode == HttpStatusCode.PartialContent && bytes.Length == to - from + 1)
 					return bytes;
 				throw new IOException($"Asked for {to - from + 1} bytes, got {bytes.Length}.");

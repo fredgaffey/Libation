@@ -536,8 +536,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			NowPlaying.PlayPause();
 	}
 
-	/// <summary>How long a streamed book may take to open before giving up: Audible not answering, or no signal.</summary>
-	private static readonly TimeSpan StreamOpenLimit = TimeSpan.FromSeconds(25);
+	/// <summary>
+	/// The longest a streamed book may take to open, however slowly it is still coming. Audible going quiet is given up
+	/// on much sooner, after <see cref="BookStreamer.SilenceLimit"/>.
+	/// </summary>
+	private static readonly TimeSpan StreamOpenLimit = TimeSpan.FromMinutes(3);
 
 	/// <summary>Play a book that is not downloaded, reading it from Audible as it plays.</summary>
 	[RelayCommand(AllowConcurrentExecutions = true)]
@@ -558,9 +561,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item, limit.Token), settings, annotations, localAnnotations, listeningLog)) is null)
 					return;
 			}
-			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException)
+			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or TimeoutException or ObjectDisposedException)
 			{
-				Error = $"{item.Title} could not be streamed: Audible could not be reached, or the connection is too slow. Downloaded books still play. ({ex.Message})";
+				Error = $"{item.Title} could not be streamed: Audible stopped answering, or there is no signal. Downloaded books still play. ({ex.Message})";
 				return;
 			}
 			catch (Exception ex)
