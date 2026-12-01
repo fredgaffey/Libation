@@ -340,7 +340,10 @@ public partial class LibraryViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			Message = $"Could not refresh your library: {ex.Message}";
+			// AudibleApi's own message says only its type: what Audible answered is in JsonMessage.
+			var detail = ex is AudibleApi.ApiErrorException api ? $"{api.RequestUri}: {api.JsonMessage}" : ex.Message;
+			Message = $"Could not refresh your library: {detail}";
+			Console.WriteLine($"LIBATION_SYNC_FAILED {detail}");
 		}
 		finally
 		{
