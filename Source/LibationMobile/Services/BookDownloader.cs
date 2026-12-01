@@ -268,6 +268,7 @@ public class BookDownloader
 			Console.WriteLine($"Fast decryption not possible, using AAXClean: {ex.Message}");
 			return false;
 		}
+		Console.WriteLine($"Decrypting {Path.GetFileName(encrypted)} with {plain.DecryptMethod}");
 		using (plain)
 		await using (var output = new FileStream(decrypted, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
 		{

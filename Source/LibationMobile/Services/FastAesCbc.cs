@@ -26,16 +26,24 @@ public sealed class FastAesCbc : IDisposable
 
 	public static bool IsHardware => ArmAes.IsSupported || X86Aes.IsSupported;
 
-	public FastAesCbc(byte[] key, byte[] iv)
+	/// <summary>Decryption round keys as words, for the table method where the instructions are not available.</summary>
+	private readonly uint[]? softKeys;
+
+	/// <summary>Which way it decrypts, for the log.</summary>
+	public string Method => softKeys is not null ? "tables" : fallback is not null ? ".NET AES" : "AES instructions";
+
+	/// <param name="software">Use the table method even where the instructions are there, to test it.</param>
+	public FastAesCbc(byte[] key, byte[] iv, bool software = false)
 	{
 		if (key.Length != 16 || iv.Length != BLOCK)
 			throw new ArgumentException("AES-128 needs a 16-byte key and IV.");
 		ivBytes = (byte[])iv.Clone();
 		this.iv = Vector128.Create(ivBytes);
-		if (!IsHardware)
+		// Android's runtime (Mono) has no AES instructions to call: there, lookup tables, as crypto libraries use
+		// without hardware help. Far faster than .NET's Aes, which goes into Java for every frame.
+		if (software || !IsHardware)
 		{
-			fallback = Aes.Create();
-			fallback.Key = key;
+			softKeys = SoftwareKeys(key);
 			return;
 		}
 		var round = ExpandKey(key);
@@ -51,6 +59,11 @@ public sealed class FastAesCbc : IDisposable
 		var length = data.Length & ~(BLOCK - 1);
 		if (length == 0)
 			return;
+		if (softKeys is not null)
+		{
+			DecryptSoftware(data[..length]);
+			return;
+		}
 		if (fallback is not null)
 		{
 			fallback.DecryptCbc(data[..length], ivBytes, data[..length], PaddingMode.None);
@@ -112,6 +125,93 @@ public sealed class FastAesCbc : IDisposable
 		for (var r = 0; r <= ROUNDS; r++)
 			keys[r] = Vector128.Create(w, 16 * r);
 		return keys;
+	}
+
+	private static readonly byte[] InvSBox = new byte[256];
+	private static readonly uint[] Td0 = new uint[256], Td1 = new uint[256], Td2 = new uint[256], Td3 = new uint[256];
+
+	static FastAesCbc()
+	{
+		for (var i = 0; i < 256; i++)
+			InvSBox[SBox[i]] = (byte)i;
+		for (var i = 0; i < 256; i++)
+		{
+			var x = InvSBox[i];
+			var word = (uint)Mul(x, 0x0e) << 24 | (uint)Mul(x, 0x09) << 16 | (uint)Mul(x, 0x0d) << 8 | Mul(x, 0x0b);
+			Td0[i] = word;
+			Td1[i] = word >> 8 | word << 24;
+			Td2[i] = word >> 16 | word << 16;
+			Td3[i] = word >> 24 | word << 8;
+		}
+	}
+
+	private static byte Mul(byte a, byte b)
+	{
+		byte result = 0;
+		while (b != 0)
+		{
+			if ((b & 1) != 0)
+				result ^= a;
+			a = (byte)(a << 1 ^ ((a & 0x80) != 0 ? 0x1b : 0));
+			b >>= 1;
+		}
+		return result;
+	}
+
+	/// <summary>Round keys for the table method's decryption: last first, the middle ones through InvMixColumns.</summary>
+	private static uint[] SoftwareKeys(byte[] key)
+	{
+		var round = ExpandKey(key);
+		var words = new uint[4 * (ROUNDS + 1)];
+		for (var r = 0; r <= ROUNDS; r++)
+		{
+			Span<byte> bytes = stackalloc byte[16];
+			round[ROUNDS - r].CopyTo(bytes);
+			for (var c = 0; c < 4; c++)
+			{
+				var w = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes[(4 * c)..]);
+				if (r is > 0 and < ROUNDS)
+					w = Td0[SBox[(int)(w >> 24)]] ^ Td1[SBox[(int)(w >> 16) & 255]] ^ Td2[SBox[(int)(w >> 8) & 255]] ^ Td3[SBox[(int)w & 255]];
+				words[4 * r + c] = w;
+			}
+		}
+		return words;
+	}
+
+	private void DecryptSoftware(Span<byte> data)
+	{
+		var k = softKeys!;
+		var (td0, td1, td2, td3, inv) = (Td0, Td1, Td2, Td3, InvSBox);
+		var p0 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ivBytes);
+		var p1 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ivBytes.AsSpan(4));
+		var p2 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ivBytes.AsSpan(8));
+		var p3 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ivBytes.AsSpan(12));
+		for (var at = 0; at < data.Length; at += BLOCK)
+		{
+			var block = data.Slice(at, BLOCK);
+			var c0 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(block);
+			var c1 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(block[4..]);
+			var c2 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(block[8..]);
+			var c3 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(block[12..]);
+			uint s0 = c0 ^ k[0], s1 = c1 ^ k[1], s2 = c2 ^ k[2], s3 = c3 ^ k[3];
+			for (var r = 1; r < ROUNDS; r++)
+			{
+				var t0 = td0[s0 >> 24] ^ td1[(s3 >> 16) & 255] ^ td2[(s2 >> 8) & 255] ^ td3[s1 & 255] ^ k[4 * r];
+				var t1 = td0[s1 >> 24] ^ td1[(s0 >> 16) & 255] ^ td2[(s3 >> 8) & 255] ^ td3[s2 & 255] ^ k[4 * r + 1];
+				var t2 = td0[s2 >> 24] ^ td1[(s1 >> 16) & 255] ^ td2[(s0 >> 8) & 255] ^ td3[s3 & 255] ^ k[4 * r + 2];
+				var t3 = td0[s3 >> 24] ^ td1[(s2 >> 16) & 255] ^ td2[(s1 >> 8) & 255] ^ td3[s0 & 255] ^ k[4 * r + 3];
+				(s0, s1, s2, s3) = (t0, t1, t2, t3);
+			}
+			var o0 = ((uint)inv[s0 >> 24] << 24 | (uint)inv[(s3 >> 16) & 255] << 16 | (uint)inv[(s2 >> 8) & 255] << 8 | inv[s1 & 255]) ^ k[40];
+			var o1 = ((uint)inv[s1 >> 24] << 24 | (uint)inv[(s0 >> 16) & 255] << 16 | (uint)inv[(s3 >> 8) & 255] << 8 | inv[s2 & 255]) ^ k[41];
+			var o2 = ((uint)inv[s2 >> 24] << 24 | (uint)inv[(s1 >> 16) & 255] << 16 | (uint)inv[(s0 >> 8) & 255] << 8 | inv[s3 & 255]) ^ k[42];
+			var o3 = ((uint)inv[s3 >> 24] << 24 | (uint)inv[(s2 >> 16) & 255] << 16 | (uint)inv[(s1 >> 8) & 255] << 8 | inv[s0 & 255]) ^ k[43];
+			System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(block, o0 ^ p0);
+			System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(block[4..], o1 ^ p1);
+			System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(block[8..], o2 ^ p2);
+			System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(block[12..], o3 ^ p3);
+			(p0, p1, p2, p3) = (c0, c1, c2, c3);
+		}
 	}
 
 	private static ReadOnlySpan<byte> SBox =>

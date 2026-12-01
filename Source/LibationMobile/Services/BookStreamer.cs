@@ -147,6 +147,9 @@ public sealed class DecryptedAudibleStream : Stream, AudioPlayer.IArrivingStream
 
 	public TimeSpan Duration { get; }
 
+	/// <summary>How the frames are decrypted, for the log.</summary>
+	public string DecryptMethod => aes.Method;
+
 	/// <summary>A read is waiting for the network.</summary>
 	public bool IsWaiting => source.IsWaiting;
 

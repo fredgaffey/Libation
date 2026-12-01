@@ -31,9 +31,13 @@ public class FastAesTests
 				if (whole > 0)
 					aes.DecryptCbc(expected.AsSpan(0, whole), iv, expected.AsSpan(0, whole), PaddingMode.None);
 			}
+			var soft = (byte[])frame.Clone();
 			using var fast = new FastAesCbc(key, iv);
 			fast.Decrypt(frame);
 			CollectionAssert.AreEqual(expected, frame, $"trial {trial}, {frame.Length} bytes");
+			using var tables = new FastAesCbc(key, iv, software: true);
+			tables.Decrypt(soft);
+			CollectionAssert.AreEqual(expected, soft, $"tables, trial {trial}, {soft.Length} bytes");
 		}
 	}
 
@@ -51,5 +55,11 @@ public class FastAesTests
 		var mbs = 250_000 * 400 / timer.Elapsed.TotalSeconds / 1e6;
 		Console.WriteLine($"FastAesCbc: {mbs:0} MB/s");
 		Assert.IsTrue(mbs > 200, $"{mbs:0} MB/s");
+		using var tables = new FastAesCbc(key, iv, software: true);
+		timer.Restart();
+		for (var i = 0; i < 50_000; i++)
+			tables.Decrypt(frame);
+		var soft = 50_000 * 400 / timer.Elapsed.TotalSeconds / 1e6;
+		Assert.IsTrue(soft > 30, $"tables: {soft:0} MB/s");
 	}
 }
