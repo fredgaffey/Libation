@@ -109,7 +109,10 @@ public partial class BookItemViewModel : ObservableObject
 		Progress = length > TimeSpan.Zero ? Math.Clamp(at / length, 0, 1) : 0;
 		StatusText = State switch
 		{
-			DownloadState.Downloading => $"Downloading, {DownloadProgress:P0}",
+			// Past the download's share, the file is here and being made playable offline: not stalled at 90%.
+			DownloadState.Downloading when DownloadProgress >= BookDownloader.DOWNLOAD_SHARE
+				=> $"Downloaded · making it playable offline, {(DownloadProgress - BookDownloader.DOWNLOAD_SHARE) / (1 - BookDownloader.DOWNLOAD_SHARE):P0}",
+			DownloadState.Downloading => $"Downloading, {DownloadProgress / BookDownloader.DOWNLOAD_SHARE:P0}",
 			_ when length > TimeSpan.Zero && at >= length => "Finished",
 			_ when at > TimeSpan.Zero => $"{FormatDuration((length - at) / speed)} left at {speed:0.0}×",
 			_ => FormatDuration(length)

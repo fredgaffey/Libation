@@ -12,4 +12,10 @@ namespace LibationMobile.Android;
 	ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public class MainActivity : AvaloniaMainActivity
 {
+	protected override void OnResume()
+	{
+		base.OnResume();
+		// Downloads picked up at launch start before the app is on screen, when Android will not let them keep it running.
+		LibationMobile.Android.Application.Downloads.OnScreen();
+	}
 }

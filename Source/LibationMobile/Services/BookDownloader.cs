@@ -16,7 +16,8 @@ namespace LibationMobile.Services;
 public class BookDownloader
 {
 	// Share of the progress bar given to the network download; decrypting fills the rest.
-	private const double DOWNLOAD_SHARE = 0.9;
+	/// <summary>The part of the progress that is the download; the rest is making the file playable.</summary>
+	public const double DOWNLOAD_SHARE = 0.9;
 	private const int BUFFER_SIZE = 1 << 16;
 
 	private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
@@ -24,6 +25,8 @@ public class BookDownloader
 	/// <summary>How long the app's own download may wait for a byte before trying the connection again.</summary>
 	private static readonly TimeSpan ReadStall = TimeSpan.FromSeconds(30);
 	private const int ATTEMPTS = 4;
+	/// <summary>How long a download goes on trying with no new bytes, as through a patch without signal.</summary>
+	private static readonly TimeSpan OfflineWait = TimeSpan.FromMinutes(15);
 
 	/// <summary>
 	/// The system's background downloader stalled once since the app started: it tends to stay stuck until the phone
@@ -68,7 +71,7 @@ public class BookDownloader
 
 	private async Task DownloadAndDecryptAsync(Api api, CatalogBook book, IProgress<double> progress, CancellationToken token)
 	{
-		var license = await api.GetDownloadLicenseAsync(book.Asin, settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal);
+		var license = await LicenseAsync(api, book.Asin, token);
 		// Needed later to report the listening position for this book.
 		if (license.Acr is string acr)
 			settings.SetContentReference(book.Asin, acr);
@@ -114,8 +117,13 @@ public class BookDownloader
 		if (!transferred)
 			await DownloadWithRetriesAsync(url, encrypted, p => progress.Report(p * DOWNLOAD_SHARE), token);
 
+		// One book made playable at a time: four at once each crawled, and none finished for over an hour.
+		progress.Report(DOWNLOAD_SHARE);
+		await Converting.WaitAsync(token);
+		var timer = System.Diagnostics.Stopwatch.StartNew();
 		try
 		{
+			LogAesSpeed();
 			await using (var input = File.OpenRead(encrypted))
 			await using (var output = File.Create(decrypted))
 			{
@@ -131,6 +139,7 @@ public class BookDownloader
 				token.ThrowIfCancellationRequested();
 			}
 			File.Move(decrypted, catalog.BookPath(book.Asin), overwrite: true);
+			Console.WriteLine($"Made {book.Asin} playable in {timer.Elapsed.TotalSeconds:0} s ({new FileInfo(encrypted).Length / Math.Max(1, timer.Elapsed.TotalSeconds) / 1e6:0.0} MB/s)");
 			File.Delete(encrypted);
 			progress.Report(1);
 		}
@@ -143,6 +152,7 @@ public class BookDownloader
 		}
 		finally
 		{
+			Converting.Release();
 			File.Delete(decrypted);
 		}
 	}
@@ -211,6 +221,45 @@ public class BookDownloader
 		}
 	}
 
+	/// <summary>
+	/// The download's licence: tried again while there is no connection, as when Android has the app off the network
+	/// for a moment or a VPN reconnects, rather than ending the download at its first step.
+	/// </summary>
+	private async Task<AudibleApi.Common.ContentLicense> LicenseAsync(Api api, string asin, CancellationToken token)
+	{
+		var started = DateTime.UtcNow;
+		for (var attempt = 1; ; attempt++)
+		{
+			try
+			{
+				return await api.GetDownloadLicenseAsync(asin, settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal);
+			}
+			catch (AudibleApi.ApiErrorException ex) when (!token.IsCancellationRequested && DateTime.UtcNow - started < OfflineWait
+				&& ex.JsonMessage?.Contains("\"http_status_code\":null") == true)
+			{
+				var wait = TimeSpan.FromSeconds(Math.Min(30, 2 * attempt));
+				Console.WriteLine($"Licence for {asin} not fetched, no connection: trying again in {wait.TotalSeconds:0} s");
+				await Task.Delay(wait, token);
+			}
+		}
+	}
+
+	private static readonly SemaphoreSlim Converting = new(1, 1);
+
+	/// <summary>How fast AES decrypts here, a frame at a time as AAXClean does it, for the log: on Android it goes through Java.</summary>
+	private static void LogAesSpeed()
+	{
+		using var aes = System.Security.Cryptography.Aes.Create();
+		aes.Key = new byte[16];
+		var frame = new byte[512];
+		var iv = new byte[16];
+		var timer = System.Diagnostics.Stopwatch.StartNew();
+		const int FRAMES = 2000;
+		for (var i = 0; i < FRAMES; i++)
+			aes.DecryptCbc(frame, iv, System.Security.Cryptography.PaddingMode.None);
+		Console.WriteLine($"AES: {timer.Elapsed.TotalMilliseconds * 1000 / FRAMES:0} µs a frame, {FRAMES * 512 / timer.Elapsed.TotalSeconds / 1e6:0.0} MB/s");
+	}
+
 	/// <summary>Out of space: the download is fine, and kept, to carry on once there is room.</summary>
 	private static bool IsDiskFull(Exception ex)
 		=> ex is IOException { HResult: var h } && ((h & 0xFFFF) is 0x70 or 0x27 || h == 28);
@@ -226,6 +275,8 @@ public class BookDownloader
 	/// <summary>A dropped or stalled connection is tried again from where it stopped, a few times, before giving up.</summary>
 	private static async Task DownloadWithRetriesAsync(string url, string path, Action<double> progress, CancellationToken token)
 	{
+		var had = File.Exists(path) ? new FileInfo(path).Length : 0;
+		var lastProgress = DateTime.UtcNow;
 		for (var attempt = 1; ; attempt++)
 		{
 			try
@@ -233,10 +284,18 @@ public class BookDownloader
 				await DownloadFileAsync(url, path, progress, token);
 				return;
 			}
-			catch (Exception ex) when (ex is IOException or HttpRequestException && attempt < ATTEMPTS && !token.IsCancellationRequested)
+			catch (Exception ex) when (ex is IOException or HttpRequestException && !token.IsCancellationRequested
+				&& (attempt < ATTEMPTS || DateTime.UtcNow - lastProgress < OfflineWait))
 			{
-				Console.WriteLine($"Download attempt {attempt} failed, trying again: {ex.Message}");
-				await Task.Delay(TimeSpan.FromSeconds(2 * attempt), token);
+				// A connection that drops, or a VPN reconnecting, is waited out: what has come is kept, and each try
+				// carries on from it. Given up on only after a quarter of an hour with nothing new.
+				if (File.Exists(path) && new FileInfo(path).Length is var have && have > had)
+				{
+					(had, lastProgress) = (have, DateTime.UtcNow);
+				}
+				var wait = TimeSpan.FromSeconds(Math.Min(30, 2 * attempt));
+				Console.WriteLine($"Download attempt {attempt} failed, trying again in {wait.TotalSeconds:0} s: {ex.Message}");
+				await Task.Delay(wait, token);
 			}
 		}
 	}
