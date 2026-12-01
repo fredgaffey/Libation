@@ -82,6 +82,9 @@ public class BookDownloader
 
 		var encrypted = Path.Combine(catalog.BooksDirectory, book.Asin + ".aaxc");
 		var decrypted = catalog.BookPath(book.Asin) + ".partial";
+		// So the part downloaded plays with no signal, should the download stop part way.
+		if (license.ContentMetadata?.ContentReference?.ContentSizeInBytes is long size and > 0)
+			catalog.SaveTicket(book.Asin, new StreamTicket(key, iv, size, url, LibraryCatalog.ToSaved(ToChapterInfo(license.ContentMetadata?.ChapterInfo))));
 
 		// Part downloaded by the app's own downloader before: carried on there. The system's would delete it and start over.
 		var inAppPartial = File.Exists(encrypted) && !File.Exists(FileTransfer.CompleteMarker(encrypted)) && !File.Exists(FileTransfer.ResumeDataPath(encrypted));
@@ -145,6 +148,7 @@ public class BookDownloader
 			File.Move(decrypted, catalog.BookPath(book.Asin), overwrite: true);
 			Console.WriteLine($"Made {book.Asin} playable in {timer.Elapsed.TotalSeconds:0} s ({new FileInfo(encrypted).Length / Math.Max(1, timer.Elapsed.TotalSeconds) / 1e6:0.0} MB/s)");
 			File.Delete(encrypted);
+			catalog.DeleteTicket(book.Asin);
 			progress.Report(1);
 		}
 		catch (Exception ex) when (!token.IsCancellationRequested && !IsDiskFull(ex))
@@ -321,6 +325,7 @@ public class BookDownloader
 		var encrypted = Path.Combine(catalog.BooksDirectory, asin + ".aaxc");
 		foreach (var file in new[] { encrypted, FileTransfer.ResumeDataPath(encrypted), FileTransfer.CompleteMarker(encrypted), PendingPath(asin) })
 			File.Delete(file);
+		catalog.DeleteTicket(asin);
 	}
 
 	/// <summary>A dropped or stalled connection is tried again from where it stopped, a few times, before giving up.</summary>

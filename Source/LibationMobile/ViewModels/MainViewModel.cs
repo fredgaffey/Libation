@@ -564,7 +564,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			using var limit = new CancellationTokenSource(StreamOpenLimit);
 			try
 			{
-				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item, limit.Token), settings, annotations, localAnnotations, listeningLog)) is null)
+				if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToStreamedBookAsync(item, limit.Token), settings, annotations, localAnnotations, listeningLog), limit) is null)
 					return;
 			}
 			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or TimeoutException or ObjectDisposedException)
@@ -886,14 +886,29 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	private int playersOpened;
 	/// <summary>The book being opened, so tapping it again while it opens does not open it twice.</summary>
 	private string? openingId;
+	private DateTime openingSince;
+	private CancellationTokenSource? openingCancel;
+	/// <summary>A tap on a book still opening after this long opens it again.</summary>
+	private static readonly TimeSpan RetapRestart = TimeSpan.FromSeconds(4);
 
 	/// <summary>Replace the player with the one <paramref name="open"/> makes, stopping the old one first.</summary>
 	/// <param name="id">The book's id, or null to not watch for it being opened twice.</param>
 	/// <returns>The new player; or null if this book is already opening, or something opened since replaced it.</returns>
-	private async Task<NowPlayingViewModel?> OpenPlayerAsync(string? id, Func<Task<NowPlayingViewModel>> open)
+	/// <param name="cancel">Ends this open if another replaces it, as a stream still waiting on Audible.</param>
+	private async Task<NowPlayingViewModel?> OpenPlayerAsync(string? id, Func<Task<NowPlayingViewModel>> open, CancellationTokenSource? cancel = null)
 	{
-		if (id is not null && openingId == id)
+		// A second tap while it opens is ignored; but one after a few seconds starts it again. Before, an open stuck
+		// on a connection that held requests ignored every tap until the app was closed, and airplane mode, which
+		// failed the request, was the only other way out.
+		if (id is not null && openingId == id && DateTime.UtcNow - openingSince < RetapRestart)
 			return null;
+		if (id is not null && openingId == id)
+			Console.WriteLine($"Opening {id} again: the last try was {(DateTime.UtcNow - openingSince).TotalSeconds:0} s ago");
+		// Whatever was opening is replaced: a stream still asking Audible stops, rather than holding the connection.
+		try { openingCancel?.Cancel(); }
+		catch (ObjectDisposedException) { /* finished meanwhile */ }
+		openingCancel = cancel;
+		openingSince = DateTime.UtcNow;
 		var opened = ++playersOpened;
 		openingId = id;
 		Error = null;
@@ -918,7 +933,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		finally
 		{
 			if (opened == playersOpened)
-				openingId = null;
+				(openingId, openingCancel) = (null, null);
 		}
 	}
 

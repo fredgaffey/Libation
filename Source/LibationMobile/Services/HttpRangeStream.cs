@@ -161,6 +161,35 @@ public sealed class HttpRangeStream : Stream, IByteSource
 		return new HttpRangeStream(url, userAgent, renewUrl, length, first);
 	}
 
+	/// <summary>
+	/// Open from <paramref name="localPath"/>, a download in progress of a file <paramref name="length"/> long, with no
+	/// request: the network is used only for what it does not yet have. Null if it has less than the first block, or more
+	/// than the whole file.
+	/// </summary>
+	public static HttpRangeStream? OpenLocal(string localPath, long length, Uri url, string userAgent, Func<CancellationToken, Task<Uri>> renewUrl)
+	{
+		try
+		{
+			var have = File.Exists(localPath) ? new FileInfo(localPath).Length : 0;
+			if (have < Math.Min(length, BLOCK_SIZE) || have > length)
+				return null;
+			var first = new byte[(int)Math.Min(length, BLOCK_SIZE)];
+			using (var file = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+				file.ReadExactly(first);
+			var stream = new HttpRangeStream(url, userAgent, renewUrl, length, first) { localFile = localPath };
+			// What the network sends later is checked against this length, in case the saved one was wrong.
+			stream.lengthUnchecked = true;
+			return stream;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>The length came from a saved licence, not from Audible: the first block fetched confirms it.</summary>
+	private bool lengthUnchecked;
+
 	private static async Task<HttpResponseMessage> SendAsync(Uri url, string userAgent, long from, long to, CancellationToken token)
 	{
 		using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -362,6 +391,13 @@ public sealed class HttpRangeStream : Stream, IByteSource
 			try
 			{
 				using var response = await SendAsync(asked, userAgent, from, to, closed.Token);
+				if (lengthUnchecked && response.Content.Headers.ContentRange?.Length is long served)
+				{
+					// Not the file the download is of: playing on would mix two files' bytes.
+					if (served != Length)
+						throw new InvalidDataException($"Audible's file is {served} bytes, not the {Length} expected.");
+					lengthUnchecked = false;
+				}
 				var bytes = await ReadBodyAsync(response, (int)(to - from + 1), NoteProgress, closed.Token);
 				if (response.StatusCode == HttpStatusCode.PartialContent && bytes.Length == to - from + 1)
 					return bytes;

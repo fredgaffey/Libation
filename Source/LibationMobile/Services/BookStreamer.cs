@@ -32,25 +32,51 @@ public static class BookStreamer
 		// Fetched while the book is: still kept for next time if it comes too late for this one.
 		var cover = catalog.GetCoverAsync(book);
 		var quality = settings.HighQualityDownloads ? DownloadQuality.High : DownloadQuality.Normal;
-		// Audible not answering is the caller's time limit, not the HTTP client's hundred seconds.
-		var license = await (await getApi().WaitAsync(SilenceLimit, token)).GetDownloadLicenseAsync(book.Asin, quality).WaitAsync(SilenceLimit, token);
-		// Needed to report the listening position to Audible, as for a download.
-		if (license.Acr is string acr)
-			settings.SetContentReference(book.Asin, acr);
-		var url = license.ContentMetadata?.ContentUrl?.OfflineUrl
-			?? throw new InvalidDataException("Audible did not provide a link to this book.");
-		if (license.Voucher?.Key is not string key || license.Voucher.Iv is not string iv)
-			throw new InvalidDataException("Audible did not provide a decryption key for this book.");
-
-		var http = await HttpRangeStream.OpenAsync(new Uri(url), DeviceRegistrationProfile.Default.DownloadUserAgent, async t =>
+		var userAgent = DeviceRegistrationProfile.Default.DownloadUserAgent;
+		async Task<Uri> RenewUrl(CancellationToken t)
 		{
 			var renewed = await (await getApi()).GetDownloadLicenseAsync(book.Asin, quality);
 			return new Uri(renewed.ContentMetadata?.ContentUrl?.OfflineUrl ?? throw new IOException("Audible did not provide a new link to this book."));
-		}, token);
+		}
 		// Part or all of it downloaded already: played from the phone as far as that goes.
 		var partial = Path.Combine(catalog.BooksDirectory, book.Asin + ".aaxc");
-		if (http.UseLocalFile(partial))
-			Console.WriteLine($"Streaming {book.Asin} from the phone as far as it is downloaded ({new FileInfo(partial).Length / (1024 * 1024)} MB)");
+
+		HttpRangeStream http;
+		string key, iv;
+		List<Mpeg4Lib.Chapter>? chapters;
+		// With the licence saved when the download began, the part on the phone opens with no request at all: a weak
+		// signal or a VPN that holds requests can no longer keep a book that is mostly here from starting.
+		if (catalog.LoadTicket(book.Asin) is { } ticket
+			&& HttpRangeStream.OpenLocal(partial, ticket.Length, new Uri(ticket.Url), userAgent, RenewUrl) is { } local)
+		{
+			http = local;
+			(key, iv) = (ticket.Key, ticket.Iv);
+			chapters = LibraryCatalog.FromSaved(ticket.Chapters);
+			Console.WriteLine($"Streaming {book.Asin} from the phone without asking Audible ({new FileInfo(partial).Length / (1024 * 1024)} of {ticket.Length / (1024 * 1024)} MB here)");
+		}
+		else
+		{
+			// Audible not answering is the caller's time limit, not the HTTP client's hundred seconds.
+			var license = await (await getApi().WaitAsync(SilenceLimit, token)).GetDownloadLicenseAsync(book.Asin, quality).WaitAsync(SilenceLimit, token);
+			// Needed to report the listening position to Audible, as for a download.
+			if (license.Acr is string acr)
+				settings.SetContentReference(book.Asin, acr);
+			var url = license.ContentMetadata?.ContentUrl?.OfflineUrl
+				?? throw new InvalidDataException("Audible did not provide a link to this book.");
+			if (license.Voucher?.Key is not string licenseKey || license.Voucher.Iv is not string licenseIv)
+				throw new InvalidDataException("Audible did not provide a decryption key for this book.");
+			(key, iv) = (licenseKey, licenseIv);
+			var chapterInfo = BookDownloader.ToChapterInfo(license.ContentMetadata?.ChapterInfo);
+			chapters = chapterInfo?.Chapters.ToList();
+
+			http = await HttpRangeStream.OpenAsync(new Uri(url), userAgent, RenewUrl, token);
+			if (http.UseLocalFile(partial))
+			{
+				Console.WriteLine($"Streaming {book.Asin} from the phone as far as it is downloaded ({new FileInfo(partial).Length / (1024 * 1024)} MB)");
+				// For next time, which then needs no signal.
+				catalog.SaveTicket(book.Asin, new StreamTicket(key, iv, http.Length, url, LibraryCatalog.ToSaved(chapterInfo)));
+			}
+		}
 		DecryptedAudibleStream audio;
 		// Only the header while opening: audio fetched ahead from the start of the file would share a slow connection
 		// with it, and the book may not play from there anyway.
@@ -86,7 +112,6 @@ public static class BookStreamer
 			throw;
 		}
 
-		var chapters = BookDownloader.ToChapterInfo(license.ContentMetadata?.ChapterInfo)?.Chapters.ToList();
 		if (chapters is null or { Count: 0 })
 		{
 			var whole = new Mpeg4Lib.ChapterInfo();

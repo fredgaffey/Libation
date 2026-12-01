@@ -120,7 +120,42 @@ public class LibraryCatalog
 	{
 		File.Delete(BookPath(asin));
 		File.Delete(ChaptersPath(asin));
+		DeleteTicket(asin);
 	}
+
+	/// <summary>
+	/// What playing a part-downloaded book needs from Audible, kept beside the download: with it, the part on the phone
+	/// plays with no signal, rather than waiting on Audible before the first second. Deleted with the download.
+	/// </summary>
+	public void SaveTicket(string asin, StreamTicket ticket)
+	{
+		try
+		{
+			var temp = TicketPath(asin) + ".tmp";
+			File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(ticket, CatalogJsonContext.Default.StreamTicket));
+			File.Move(temp, TicketPath(asin), overwrite: true);
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			// Only a shortcut: without it the book asks Audible, as before.
+		}
+	}
+
+	public StreamTicket? LoadTicket(string asin)
+	{
+		try
+		{
+			return File.Exists(TicketPath(asin)) ? System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(TicketPath(asin)), CatalogJsonContext.Default.StreamTicket) : null;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+		{
+			return null;
+		}
+	}
+
+	public void DeleteTicket(string asin) => File.Delete(TicketPath(asin));
+
+	private string TicketPath(string asin) => Path.Combine(BooksDirectory, asin + ".aaxc.ticket.json");
 
 	/// <summary>Audible's chapter titles for a downloaded book, kept beside it: the file itself has only "Chapter 1" and so on.</summary>
 	private string ChaptersPath(string asin) => BookPath(asin) + ".chapters.json";
@@ -132,8 +167,22 @@ public class LibraryCatalog
 			File.Delete(ChaptersPath(asin));
 			return;
 		}
-		var saved = chapters.Chapters.Select(c => new SavedChapter(c.Title, (long)c.StartOffset.TotalMilliseconds, (long)c.Duration.TotalMilliseconds)).ToList();
+		var saved = ToSaved(chapters)!;
 		File.WriteAllText(ChaptersPath(asin), System.Text.Json.JsonSerializer.Serialize(saved, CatalogJsonContext.Default.ListSavedChapter));
+	}
+
+	public static List<SavedChapter>? ToSaved(Mpeg4Lib.ChapterInfo? chapters)
+		=> chapters is null || chapters.Count == 0 ? null
+			: chapters.Chapters.Select(c => new SavedChapter(c.Title, (long)c.StartOffset.TotalMilliseconds, (long)c.Duration.TotalMilliseconds)).ToList();
+
+	public static List<Mpeg4Lib.Chapter>? FromSaved(IReadOnlyList<SavedChapter>? saved)
+	{
+		if (saved is not { Count: > 0 })
+			return null;
+		var info = new Mpeg4Lib.ChapterInfo(TimeSpan.FromMilliseconds(saved[0].StartMs));
+		foreach (var c in saved)
+			info.AddChapter(c.Title, TimeSpan.FromMilliseconds(c.LengthMs));
+		return info.Chapters.ToList();
 	}
 
 	/// <summary>The chapters saved with the download; null to read the file's own.</summary>
@@ -143,10 +192,7 @@ public class LibraryCatalog
 		{
 			if (!File.Exists(ChaptersPath(asin)) || System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(ChaptersPath(asin)), CatalogJsonContext.Default.ListSavedChapter) is not { Count: > 0 } saved)
 				return null;
-			var info = new Mpeg4Lib.ChapterInfo(TimeSpan.FromMilliseconds(saved[0].StartMs));
-			foreach (var c in saved)
-				info.AddChapter(c.Title, TimeSpan.FromMilliseconds(c.LengthMs));
-			return info.Chapters.ToList();
+			return FromSaved(saved);
 		}
 		catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException)
 		{
@@ -173,8 +219,14 @@ public class LibraryCatalog
 /// <summary>A chapter of a downloaded book, as Audible titles it.</summary>
 public record SavedChapter(string Title, long StartMs, long LengthMs);
 
+/// <summary>Audible's licence for a book's encrypted file, as far as playing it goes.</summary>
+/// <param name="Length">The whole encrypted file's size, of which the download may have only part.</param>
+/// <param name="Url">The link it came from, for the rest; it expires, and is renewed when refused.</param>
+public record StreamTicket(string Key, string Iv, long Length, string Url, List<SavedChapter>? Chapters);
+
 [JsonSerializable(typeof(List<CatalogBook>))]
 [JsonSerializable(typeof(List<SavedChapter>))]
+[JsonSerializable(typeof(StreamTicket))]
 internal partial class CatalogJsonContext : JsonSerializerContext
 {
 }

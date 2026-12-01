@@ -115,4 +115,56 @@ public class LocalPartTests
 			File.Delete(other);
 		}
 	}
+
+	/// <summary>With the licence saved, the part on the phone plays before, and without, any request.</summary>
+	[TestMethod]
+	public void SavedLicenceOpensWithoutAsking()
+	{
+		var book = Book();
+		using var server = new Server(book);
+		var partial = Path.GetTempFileName();
+		File.WriteAllBytes(partial, book.AsSpan(0, 7 * BLOCK + 123).ToArray());
+		try
+		{
+			using var stream = HttpRangeStream.OpenLocal(partial, SIZE, new Uri(server.Url), "test", _ => Task.FromResult(new Uri(server.Url)));
+			Assert.IsNotNull(stream);
+			stream.ReadAheadEnabled = false;
+			var here = new byte[7 * BLOCK];
+			Assert.AreEqual(here.Length, stream.ReadAt(0, here));
+			CollectionAssert.AreEqual(book.AsSpan(0, here.Length).ToArray(), here);
+			Assert.AreEqual(0, server.Starts.Count, "nothing asked of the server for what the phone has");
+			var all = new byte[SIZE];
+			Assert.AreEqual(SIZE, stream.ReadAt(0, all));
+			CollectionAssert.AreEqual(book, all, "the rest from the server");
+		}
+		finally
+		{
+			File.Delete(partial);
+		}
+	}
+
+	[TestMethod]
+	public void SavedLicenceOfTheWrongSizeIsNotTrusted()
+	{
+		var book = Book();
+		using var server = new Server(book);
+		var partial = Path.GetTempFileName();
+		File.WriteAllBytes(partial, book.AsSpan(0, 3 * BLOCK).ToArray());
+		try
+		{
+			Assert.IsNull(HttpRangeStream.OpenLocal(partial, 2 * BLOCK, new Uri(server.Url), "test", _ => Task.FromResult(new Uri(server.Url))), "more on the phone than the whole file");
+			using var stream = HttpRangeStream.OpenLocal(partial, SIZE + BLOCK, new Uri(server.Url), "test", _ => Task.FromResult(new Uri(server.Url)));
+			Assert.IsNotNull(stream);
+			stream.ReadAheadEnabled = false;
+			var past = new byte[BLOCK];
+			var failed = false;
+			try { failed = stream.ReadAt(5 * BLOCK, past) < past.Length; }
+			catch (Exception) { failed = true; }
+			Assert.IsTrue(failed, "a server's file of another size is not read as this one");
+		}
+		finally
+		{
+			File.Delete(partial);
+		}
+	}
 }
