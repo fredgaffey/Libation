@@ -1125,6 +1125,12 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				await LoadAsync(checkInBook, showNowPlaying: true);
 				NowPlaying?.ShowCheckInForTest(parts[2]);
 				break;
+			case "stream" when parts.Length > 1 && Library.Find(parts[1]) is { } streamBook:
+				// Opens a book as tapping its row does, and logs how long until it plays, or why not.
+				var streamWatch = System.Diagnostics.Stopwatch.StartNew();
+				await StreamBookCommand.ExecuteAsync(streamBook);
+				Console.WriteLine($"LIBATION_TEST stream {parts[1]} after {streamWatch.ElapsedMilliseconds} ms: {(NowPlaying is { } streamed ? $"playing {streamed.IsPlaying}, streamed {streamed.IsStreamed}" : $"not open: {Error}")}");
+				break;
 			case "download" when parts.Length > 1 && Library.Find(parts[1]) is { IsNotDownloaded: true } downloadBook:
 				// Starts a download and logs its progress, to check it carries on with the app in the background.
 				downloadBook.PropertyChanged += (_, e) =>

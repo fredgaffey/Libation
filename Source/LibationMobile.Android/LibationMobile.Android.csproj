@@ -7,6 +7,9 @@
     <Nullable>enable</Nullable>
     <ApplicationId>io.github.freddygaffey.libationmobile</ApplicationId>
     <ApplicationVersion>1</ApplicationVersion>
+    <!-- Release builds are trimmed, which turns reflection-based JSON off; some files (the widget's, overnight voicing)
+         still use it, so it stays on, as in Debug. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>

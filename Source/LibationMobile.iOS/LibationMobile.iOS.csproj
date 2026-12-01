@@ -13,6 +13,9 @@
     <ApplicationTitle>Libation</ApplicationTitle>
     <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
+    <!-- Release builds are trimmed, which turns reflection-based JSON off; some files (the widget's, overnight voicing)
+         still use it, so it stays on, as in Debug. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
   <ItemGroup>
