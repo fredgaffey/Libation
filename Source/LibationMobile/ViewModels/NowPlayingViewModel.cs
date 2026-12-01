@@ -309,6 +309,9 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 		return new NowPlayingViewModel(book, player, chapters, settings, annotations, localAnnotations) { log = log, voicedSource = source as IVoicedSource };
 	}
 
+	/// <summary>Something went wrong that the listener saw only briefly, for errors.log.</summary>
+	public event Action<string>? Problem;
+
 	[RelayCommand]
 	public void PlayPause()
 	{
@@ -332,6 +335,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 			{
 				// Another app or a call has the audio. Say so rather than crash; pressing play again retries.
 				ShowStatus(ex.Message);
+				Problem?.Invoke($"{Title}: {ex.Message}");
 			}
 		}
 		Update();

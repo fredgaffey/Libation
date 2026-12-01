@@ -505,9 +505,21 @@ public partial class NowPlayingViewModel
 	private bool wasPlayingBeforeClip;
 
 	/// <summary>Start a clip ending where the listener is now. Playback pauses while it is set up.</summary>
+	/// <summary>
+	/// When the player last came on screen. A tap meant for the library can land on the clip button when the player
+	/// opens under the finger, as a streamed book does seconds after it was tapped: twice the clip editor opened unasked.
+	/// </summary>
+	private DateTime shownAt = DateTime.MinValue;
+	private static readonly TimeSpan StrayTapGuard = TimeSpan.FromSeconds(1.5);
+
+	/// <summary>The player has just come on screen.</summary>
+	public void NoteShown() => shownAt = DateTime.UtcNow;
+
 	[RelayCommand]
 	private void AddClip()
 	{
+		if (DateTime.UtcNow - shownAt < StrayTapGuard)
+			return;
 		if (Position < ClipEditorViewModel.MinimumLength)
 		{
 			ShowStatus("Play a little first, then clip what you just heard.");

@@ -82,8 +82,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	partial void OnErrorChanged(string? value)
 	{
-		if (value is null)
-			return;
+		if (value is not null)
+			LogError(value);
+	}
+
+	/// <summary>Add a line to errors.log, which is read off the phone when something went wrong.</summary>
+	private void LogError(string value)
+	{
 		try
 		{
 			if (new FileInfo(errorLog) is { Exists: true, Length: > 256 * 1024 })
@@ -284,6 +289,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		Podcasts.DownloadsChanged += RefreshPlayableBooks;
 		StartVoiced(dataDirectory);
 		StartupLog.Mark("podcasts and voiced");
+		Library.DownloadFinished += item => _ = SwitchToDownloadAsync(item);
 		Library.PropertyChanged += (_, e) =>
 		{
 			if (e.PropertyName != nameof(LibraryViewModel.Books))
@@ -577,6 +583,21 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			NowPlaying.PlayPause();
 	}
 
+	/// <summary>
+	/// The book being streamed has finished downloading: play on from the file. On 2026-12-01 a book kept streaming for
+	/// over an hour after its download finished, and every pause for a navigation prompt skipped 8-36 s on resume.
+	/// </summary>
+	private async Task SwitchToDownloadAsync(BookItemViewModel item)
+	{
+		if (NowPlaying is not { IsStreamed: true } streaming || streaming.Book.Id != item.Book.Asin || !Library.IsOnPhone(item))
+			return;
+		var wasPlaying = streaming.IsPlaying;
+		if (!await LoadAsync(item, showNowPlaying: false))
+			return;
+		if (wasPlaying && NowPlaying is { IsPlaying: false } player)
+			player.PlayPause();
+	}
+
 	[RelayCommand]
 	private void RemoveDownload(BookItemViewModel item)
 	{
@@ -636,6 +657,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	partial void OnCurrentPageChanged(Page value)
 	{
+		if (value == Page.NowPlaying)
+			NowPlaying?.NoteShown();
 		if (value is Page.Library or Page.Podcasts or Page.Downloads)
 			lastTab = value;
 		if (value == Page.Downloads)
@@ -744,9 +767,17 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		// The book playing goes to the top of Siri's list.
 		RefreshPlayableBooks();
 		if (oldValue is not null)
+		{
 			oldValue.PropertyChanged -= NowPlaying_PropertyChanged;
+			oldValue.Problem -= LogError;
+		}
 		if (newValue is not null)
+		{
 			newValue.PropertyChanged += NowPlaying_PropertyChanged;
+			newValue.Problem += LogError;
+			if (CurrentPage == Page.NowPlaying)
+				newValue.NoteShown();
+		}
 	}
 
 	private void NowPlaying_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

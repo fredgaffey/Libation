@@ -387,6 +387,7 @@ public partial class LibraryViewModel : ObservableObject
 			var api = await account.GetApiAsync();
 			await Task.Run(() => downloader.DownloadAsync(api, item.Book, progress, cancellation.Token));
 			item.State = DownloadState.Downloaded;
+			DownloadFinished?.Invoke(item);
 			// The PDF that comes with it, so it opens offline. A failure leaves the book downloaded; it is fetched on opening.
 			if (item.Book.HasPdf && pdfs is not null)
 				_ = Task.Run(async () =>
@@ -653,6 +654,9 @@ public partial class LibraryViewModel : ObservableObject
 	public BookItemViewModel? FindByTitle(string title, string authors)
 		=> allBooks.FirstOrDefault(b => string.Equals(b.Title, title, StringComparison.CurrentCultureIgnoreCase)
 			&& (b.Author.Contains(authors, StringComparison.CurrentCultureIgnoreCase) || authors.Contains(b.Author, StringComparison.CurrentCultureIgnoreCase)));
+
+	/// <summary>A book's download has finished and its file is on the phone. Raised on the UI thread.</summary>
+	public event Action<BookItemViewModel>? DownloadFinished;
 
 	/// <summary>Where a downloaded book's audio file is.</summary>
 	public string BookPath(string asin) => catalog.BookPath(asin);
