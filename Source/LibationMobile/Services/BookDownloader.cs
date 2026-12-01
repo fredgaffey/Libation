@@ -124,13 +124,17 @@ public class BookDownloader
 		try
 		{
 			LogAesSpeed();
+			var chapterInfo = ToChapterInfo(license.ContentMetadata?.ChapterInfo);
+			if (await DecryptAsync(encrypted, decrypted, Convert.FromHexString(key), Convert.FromHexString(iv), progress, token))
+				catalog.SaveChapters(book.Asin, chapterInfo);
+			else
 			await using (var input = File.OpenRead(encrypted))
 			await using (var output = File.Create(decrypted))
 			{
 				var aax = new AaxFile(input);
 				aax.SetDecryptionKey(Convert.FromHexString(key), Convert.FromHexString(iv));
 				// Audible's own chapter list, as Libation desktop writes it: better titles than the file's generic marks.
-				var operation = ToChapterInfo(license.ContentMetadata?.ChapterInfo) is Mpeg4Lib.ChapterInfo chapters
+				var operation = chapterInfo is Mpeg4Lib.ChapterInfo chapters
 					? aax.ConvertToMp4aAsync(output, chapters)
 					: aax.ConvertToMp4aAsync(output);
 				operation.ConversionProgressUpdate += (_, e) => progress.Report(DOWNLOAD_SHARE + e.FractionCompleted * (1 - DOWNLOAD_SHARE));
@@ -245,6 +249,52 @@ public class BookDownloader
 	}
 
 	private static readonly SemaphoreSlim Converting = new(1, 1);
+
+	/// <summary>
+	/// Make the downloaded file playable by decrypting each audio frame where it lies, with the processor's AES: the
+	/// same file as the streaming player reads, written out. AAXClean's conversion, which rebuilds the whole file and
+	/// decrypts through .NET's AES (on Android, a call into Java per frame), took over an hour for a book there.
+	/// </summary>
+	/// <returns>False if the file could not be read this way, for AAXClean to try.</returns>
+	private static async Task<bool> DecryptAsync(string encrypted, string decrypted, byte[] key, byte[] iv, IProgress<double> progress, CancellationToken token)
+	{
+		DecryptedAudibleStream plain;
+		try
+		{
+			plain = DecryptedAudibleStream.Open(new FileByteSource(encrypted), key, iv);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			Console.WriteLine($"Fast decryption not possible, using AAXClean: {ex.Message}");
+			return false;
+		}
+		using (plain)
+		await using (var output = new FileStream(decrypted, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+		{
+			var buffer = new byte[4 << 20];
+			long at = 0;
+			var lastPercent = -1;
+			await Task.Run(async () =>
+			{
+				while (at < plain.Length)
+				{
+					token.ThrowIfCancellationRequested();
+					var n = plain.ReadAt(at, buffer);
+					if (n <= 0)
+						throw new IOException("The download ended early.");
+					await output.WriteAsync(buffer.AsMemory(0, n), token);
+					at += n;
+					var percent = (int)(100 * at / plain.Length);
+					if (percent != lastPercent)
+					{
+						lastPercent = percent;
+						progress.Report(DOWNLOAD_SHARE + (double)at / plain.Length * (1 - DOWNLOAD_SHARE));
+					}
+				}
+			}, token);
+		}
+		return true;
+	}
 
 	/// <summary>How fast AES decrypts here, a frame at a time as AAXClean does it, for the log: on Android it goes through Java.</summary>
 	private static void LogAesSpeed()

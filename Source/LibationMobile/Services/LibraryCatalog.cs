@@ -116,7 +116,43 @@ public class LibraryCatalog
 		}
 	}
 
-	public void DeleteDownload(string asin) => File.Delete(BookPath(asin));
+	public void DeleteDownload(string asin)
+	{
+		File.Delete(BookPath(asin));
+		File.Delete(ChaptersPath(asin));
+	}
+
+	/// <summary>Audible's chapter titles for a downloaded book, kept beside it: the file itself has only "Chapter 1" and so on.</summary>
+	private string ChaptersPath(string asin) => BookPath(asin) + ".chapters.json";
+
+	public void SaveChapters(string asin, Mpeg4Lib.ChapterInfo? chapters)
+	{
+		if (chapters is null || chapters.Count == 0)
+		{
+			File.Delete(ChaptersPath(asin));
+			return;
+		}
+		var saved = chapters.Chapters.Select(c => new SavedChapter(c.Title, (long)c.StartOffset.TotalMilliseconds, (long)c.Duration.TotalMilliseconds)).ToList();
+		File.WriteAllText(ChaptersPath(asin), System.Text.Json.JsonSerializer.Serialize(saved, CatalogJsonContext.Default.ListSavedChapter));
+	}
+
+	/// <summary>The chapters saved with the download; null to read the file's own.</summary>
+	public IReadOnlyList<Mpeg4Lib.Chapter>? LoadChapters(string asin)
+	{
+		try
+		{
+			if (!File.Exists(ChaptersPath(asin)) || System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(ChaptersPath(asin)), CatalogJsonContext.Default.ListSavedChapter) is not { Count: > 0 } saved)
+				return null;
+			var info = new Mpeg4Lib.ChapterInfo(TimeSpan.FromMilliseconds(saved[0].StartMs));
+			foreach (var c in saved)
+				info.AddChapter(c.Title, TimeSpan.FromMilliseconds(c.LengthMs));
+			return info.Chapters.ToList();
+		}
+		catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException)
+		{
+			return null;
+		}
+	}
 
 	private static CatalogBook ToCatalogBook(Item item) => new(
 		item.Asin!,
@@ -134,7 +170,11 @@ public class LibraryCatalog
 		=> item.Series?.Where(s => s.SeriesId is not null).Select(s => new BookSeries(s.SeriesId!, s.SeriesName ?? "Series", s.Sequence)).ToList() ?? [];
 }
 
+/// <summary>A chapter of a downloaded book, as Audible titles it.</summary>
+public record SavedChapter(string Title, long StartMs, long LengthMs);
+
 [JsonSerializable(typeof(List<CatalogBook>))]
+[JsonSerializable(typeof(List<SavedChapter>))]
 internal partial class CatalogJsonContext : JsonSerializerContext
 {
 }

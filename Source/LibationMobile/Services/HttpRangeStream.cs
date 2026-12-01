@@ -15,7 +15,7 @@ namespace LibationMobile.Services;
 /// <see cref="ReadAheadBytes"/> ahead of the reader so playback does not wait for each one, or for a patch without signal. A read waits until its bytes arrive; a
 /// dropped connection is tried again until it comes back or the stream is closed.
 /// </summary>
-public sealed class HttpRangeStream : Stream
+public sealed class HttpRangeStream : Stream, IByteSource
 {
 	public const int BLOCK_SIZE = 256 * 1024;
 	/// <summary>Blocks kept behind the one being read, as well as those ahead, so skipping back replays without fetching again.</summary>

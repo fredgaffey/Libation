@@ -679,7 +679,8 @@ public partial class LibraryViewModel : ObservableObject
 			cover = await catalog.GetCoverAsync(item.Book);
 		else
 			_ = catalog.GetCoverAsync(item.Book);
-		return new(item.Book.Asin, catalog.BookPath(item.Book.Asin), item.Title, item.Author, item.Book.Narrators, item.Book.Length, cover);
+		return new(item.Book.Asin, catalog.BookPath(item.Book.Asin), item.Title, item.Author, item.Book.Narrators, item.Book.Length, cover,
+			catalog.LoadChapters(item.Book.Asin));
 	}
 
 	/// <summary>The book played from Audible as it is heard, without downloading it.</summary>

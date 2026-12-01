@@ -134,15 +134,14 @@ public sealed class DecryptedAudibleStream : Stream, AudioPlayer.IArrivingStream
 	/// <summary>Listening fetched ahead: a tunnel or a patch without signal plays through, at whatever speed.</summary>
 	public static readonly TimeSpan ReadAhead = TimeSpan.FromMinutes(15);
 
-	private readonly HttpRangeStream source;
+	private readonly IByteSource source;
 	/// <summary>Bytes that differ from the encrypted file, outside the audio: the file type and the header.</summary>
 	private readonly (long At, byte[] Bytes)[] patches;
 	// The audio track's chunks in file order, and each frame's size: where every frame is, without a table of them all.
 	private readonly long[] chunkOffsets;
 	private readonly int[] chunkFirstFrame;
 	private readonly int[] frameSizes;
-	private readonly Aes aes;
-	private readonly byte[] iv;
+	private readonly FastAesCbc aes;
 	private readonly Lock locker = new();
 	private long position;
 
@@ -157,7 +156,7 @@ public sealed class DecryptedAudibleStream : Stream, AudioPlayer.IArrivingStream
 		set => source.ReadAheadBytes = (long)(ReadAhead.TotalSeconds * Math.Max(1, value) * Length / Math.Max(1, Duration.TotalSeconds));
 	}
 
-	private DecryptedAudibleStream(HttpRangeStream source, (long, byte[])[] patches, long[] chunkOffsets, int[] chunkFirstFrame, int[] frameSizes,
+	private DecryptedAudibleStream(IByteSource source, (long, byte[])[] patches, long[] chunkOffsets, int[] chunkFirstFrame, int[] frameSizes,
 		byte[] key, byte[] iv, TimeSpan duration)
 	{
 		this.source = source;
@@ -165,16 +164,14 @@ public sealed class DecryptedAudibleStream : Stream, AudioPlayer.IArrivingStream
 		this.chunkOffsets = chunkOffsets;
 		this.chunkFirstFrame = chunkFirstFrame;
 		this.frameSizes = frameSizes;
-		aes = Aes.Create();
-		aes.Key = key;
-		this.iv = iv;
+		aes = new FastAesCbc(key, iv);
 		Duration = duration;
 		Speed = 1;
 	}
 
 	/// <summary>Read the encrypted file's header, which only needs its first and header blocks, not the audio.</summary>
 	/// <param name="encrypted">The encrypted file, which the result owns.</param>
-	public static DecryptedAudibleStream Open(HttpRangeStream encrypted, byte[] key, byte[] iv)
+	public static DecryptedAudibleStream Open<T>(T encrypted, byte[] key, byte[] iv) where T : Stream, IByteSource
 	{
 		var aax = new AaxFile(encrypted, encrypted.Length, additionalFixups: false);
 
@@ -233,9 +230,7 @@ public sealed class DecryptedAudibleStream : Stream, AudioPlayer.IArrivingStream
 					throw new IOException("The book ended early.");
 				foreach (var (offset, size) in frames)
 				{
-					var frame = span.Slice((int)(offset - start), size & ~(AES_BLOCK - 1));
-					if (frame.Length >= AES_BLOCK)
-						aes.DecryptCbc(frame, iv, frame, PaddingMode.None);
+					aes.Decrypt(span.Slice((int)(offset - start), size));
 				}
 				foreach (var (patchAt, bytes) in patches)
 				{
