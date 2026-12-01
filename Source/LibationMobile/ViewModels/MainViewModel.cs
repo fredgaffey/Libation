@@ -338,6 +338,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		await Library.LoadAsync();
 		StartupLog.Mark("library");
 		SharedDocuments.Handle(OpenSharedDocument);
+		SharedLinks.Handle(shared => _ = OpenSharedPodcastAsync(shared));
 
 		// A book asked for on the widget or by Siri, which may be what started the app.
 		if (HomeWidget.Platform is { } widget)
@@ -663,6 +664,34 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			lastTab = value;
 		if (value == Page.Downloads)
 			RefreshDownloads();
+	}
+
+	/// <summary>A podcast or episode shared from another app, as Apple Podcasts: opened here, and an episode played.</summary>
+	private async Task OpenSharedPodcastAsync(string shared)
+	{
+		ShowTab("podcasts");
+		Podcasts.Message = "Finding the podcast you shared…";
+		SharedPodcast? found;
+		try
+		{
+			using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+			found = await PodcastLinks.ResolveAsync(shared, limit.Token);
+		}
+		catch (Exception ex)
+		{
+			Podcasts.Message = $"Could not open what was shared: {ex.Explain()}";
+			LogError($"Shared podcast not opened: {ex.Explain()} ({shared})");
+			return;
+		}
+		if (found is null)
+		{
+			Podcasts.Message = "No podcast was found in what was shared.";
+			LogError($"No podcast found in: {shared}");
+			return;
+		}
+		Console.WriteLine($"Shared podcast: {found.Show.Title}, episode {found.Episode?.Title ?? "(none)"}");
+		Podcasts.Message = null;
+		await Podcasts.OpenSharedAsync(found);
 	}
 
 	[RelayCommand]

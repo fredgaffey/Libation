@@ -357,6 +357,27 @@ public partial class PodcastsViewModel : ObservableObject
 		}
 	}
 
+	/// <summary>
+	/// A podcast shared from another app: its page, and if it was an episode, that episode at the top, downloaded and
+	/// played, as if it had been tapped and listened to here all along.
+	/// </summary>
+	public async Task OpenSharedAsync(SharedPodcast shared)
+	{
+		var item = Subscriptions.FirstOrDefault(s => s.Show.Id == shared.Show.Id)
+			?? new ShowItemViewModel(library.FindShow(shared.Show.Id) ?? shared.Show, library.IsSubscribed(shared.Show.Id), library);
+		SearchText = null;
+		await OpenAsync(item);
+		if (shared.Episode is not { } episode || OpenShow != item)
+			return;
+		var row = allEpisodes.FirstOrDefault(r => r.Episode.Id == episode.Id) ?? Row(episode, item.Title);
+		// First on the page, whether or not it is among the latest.
+		SetEpisodes(allEpisodes.Where(r => r != row).Prepend(row).ToList());
+		if (row.IsNotDownloaded)
+			await DownloadAsync(row);
+		if (row.IsDownloaded)
+			PlayRequested?.Invoke(row);
+	}
+
 	[RelayCommand]
 	private void CloseShow()
 	{

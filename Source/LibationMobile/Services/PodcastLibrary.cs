@@ -179,7 +179,8 @@ public class PodcastLibrary
 	}
 
 	/// <summary>An RSS podcast feed: the channel, and each item with an audio enclosure.</summary>
-	internal static (PodcastShow Show, List<PodcastEpisode> Episodes) ParseFeed(XDocument document, PodcastShow show)
+	/// <param name="keep">How many of the latest to keep.</param>
+	internal static (PodcastShow Show, List<PodcastEpisode> Episodes) ParseFeed(XDocument document, PodcastShow show, int keep = EPISODES_KEPT)
 	{
 		XNamespace itunes = ITUNES_NAMESPACE;
 		var channel = document.Root?.Element("channel") ?? throw new InvalidDataException("That address is not a podcast feed.");
@@ -204,7 +205,7 @@ public class PodcastLibrary
 				continue; // Video podcasts.
 			var guid = item.Element("guid")?.Value is { Length: > 0 } g ? g : audio;
 			episodes.Add(new PodcastEpisode(
-				"podep-" + Hash(show.FeedUrl + "\n" + guid),
+				EpisodeId(show.FeedUrl, guid),
 				show.Id,
 				Clean(item.Element("title")?.Value) ?? "Untitled episode",
 				ParseDate(item.Element("pubDate")?.Value),
@@ -214,8 +215,11 @@ public class PodcastLibrary
 				Shorten(item.Element(itunes + "summary")?.Value ?? item.Element("description")?.Value, 400),
 				fromFeed.Title));
 		}
-		return (fromFeed, episodes.OrderByDescending(e => e.Published ?? DateTimeOffset.MinValue).Take(EPISODES_KEPT).ToList());
+		return (fromFeed, episodes.OrderByDescending(e => e.Published ?? DateTimeOffset.MinValue).Take(keep).ToList());
 	}
+
+	/// <summary>Ours for an episode, from its feed and its guid (or its audio's address, when it has no guid).</summary>
+	public static string EpisodeId(string feedUrl, string guid) => "podep-" + Hash(feedUrl + "\n" + guid);
 
 	private static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 
