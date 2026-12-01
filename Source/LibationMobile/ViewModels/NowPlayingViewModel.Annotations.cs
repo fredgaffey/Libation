@@ -573,7 +573,7 @@ public partial class NowPlayingViewModel
 		}
 		catch (Exception ex)
 		{
-			Console.WriteLine($"Clip waveform not drawn: {ex.Message}");
+			Console.WriteLine($"Clip waveform not drawn: {ex.Explain()}");
 		}
 	}
 

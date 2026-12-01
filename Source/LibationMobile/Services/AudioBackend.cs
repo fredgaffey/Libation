@@ -11,7 +11,12 @@ public static class AudioBackend
 	public static Func<string, IPcmSource> OpenSource { get; set; } = path => new FFmpegPcmSource(path);
 
 	/// <summary>Opens a book read through a stream, as one played without downloading. The source owns the stream.</summary>
-	public static Func<Stream, IPcmSource> OpenStream { get; set; } = stream => new FFmpegPcmSource(stream);
+	/// <remarks>A stream still arriving is only decoded once its bytes are here: see <see cref="ArrivingPcmSource"/>.</remarks>
+	public static Func<Stream, IPcmSource> OpenStream { get; set; } = stream =>
+	{
+		var decoder = new FFmpegPcmSource(stream);
+		return stream is IArrivingStream arriving ? new ArrivingPcmSource(decoder, arriving) : decoder;
+	};
 
 	/// <summary>Creates the sound output. Null uses <see cref="AudioFilePlayer"/>'s default, SoundFlow.</summary>
 	public static AudioOutputFactory? CreateOutput { get; set; }

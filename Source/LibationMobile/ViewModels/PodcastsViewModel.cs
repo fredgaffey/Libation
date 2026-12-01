@@ -195,7 +195,7 @@ public partial class PodcastsViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			Message = $"Could not search: {ex.Message}";
+			Message = $"Could not search: {ex.Explain()}";
 		}
 		finally
 		{
@@ -234,7 +234,7 @@ public partial class PodcastsViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			Message = $"Could not follow {show.Title}: {ex.Message}";
+			Message = $"Could not follow {show.Title}: {ex.Explain()}";
 		}
 		finally
 		{
@@ -349,7 +349,7 @@ public partial class PodcastsViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			Message = $"Could not load {show.Title}: {ex.Message}";
+			Message = $"Could not load {show.Title}: {ex.Explain()}";
 		}
 		finally
 		{
@@ -437,7 +437,7 @@ public partial class PodcastsViewModel : ObservableObject
 		catch (Exception ex)
 		{
 			row.State = DownloadState.NotDownloaded;
-			Message = $"{row.Title} could not be downloaded: {ex.Message}";
+			Message = $"{row.Title} could not be downloaded: {ex.Explain()}";
 		}
 		finally
 		{

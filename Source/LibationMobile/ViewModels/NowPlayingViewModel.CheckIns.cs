@@ -112,7 +112,7 @@ public partial class NowPlayingViewModel
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			Console.WriteLine($"Voice prompt failed: {ex.Message}");
+			Console.WriteLine($"Voice prompt failed: {ex.Explain()}");
 		}
 		catch (OperationCanceledException)
 		{

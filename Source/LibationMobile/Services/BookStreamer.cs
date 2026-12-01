@@ -47,6 +47,10 @@ public static class BookStreamer
 			var renewed = await (await getApi()).GetDownloadLicenseAsync(book.Asin, quality);
 			return new Uri(renewed.ContentMetadata?.ContentUrl?.OfflineUrl ?? throw new IOException("Audible did not provide a new link to this book."));
 		}, token);
+		// Part or all of it downloaded already: played from the phone as far as that goes.
+		var partial = Path.Combine(catalog.BooksDirectory, book.Asin + ".aaxc");
+		if (http.UseLocalFile(partial))
+			Console.WriteLine($"Streaming {book.Asin} from the phone as far as it is downloaded ({new FileInfo(partial).Length / (1024 * 1024)} MB)");
 		DecryptedAudibleStream audio;
 		// Only the header while opening: audio fetched ahead from the start of the file would share a slow connection
 		// with it, and the book may not play from there anyway.

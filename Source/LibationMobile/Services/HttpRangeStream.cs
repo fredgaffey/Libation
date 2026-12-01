@@ -66,6 +66,78 @@ public sealed class HttpRangeStream : Stream
 
 	public override long Length { get; }
 
+	/// <summary>
+	/// The same file, part or all downloaded on the phone: what it holds is read from there rather than from Audible. On
+	/// 2026-12-01 books 90% downloaded still streamed, and played badly, from their start.
+	/// </summary>
+	private string? localFile;
+	private long localLength;
+	private DateTime localChecked;
+
+	/// <summary>Use <paramref name="path"/>, a download of this file in progress or done, for the bytes it has.</summary>
+	/// <returns>False, and not used, if its start is not this file's.</returns>
+	public bool UseLocalFile(string path)
+	{
+		try
+		{
+			if (!File.Exists(path) || new FileInfo(path).Length < BLOCK_SIZE || new FileInfo(path).Length > Length)
+				return false;
+			var first = new byte[BLOCK_SIZE];
+			using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+				file.ReadExactly(first);
+			var fetched = blocks[0].Result;
+			if (fetched.Length != BLOCK_SIZE || !first.AsSpan().SequenceEqual(fetched))
+				return false;
+			lock (locker)
+				localFile = path;
+			return true;
+		}
+		catch (IOException)
+		{
+			return false;
+		}
+	}
+
+	/// <summary>Block <paramref name="index"/> is all in the local file. Called holding the lock.</summary>
+	private bool IsLocal(long index)
+	{
+		if (localFile is null)
+			return false;
+		// The download goes on growing it: looked at again now and then, not on every block.
+		if (DateTime.UtcNow - localChecked > TimeSpan.FromSeconds(2))
+		{
+			localChecked = DateTime.UtcNow;
+			try
+			{
+				localLength = File.Exists(localFile) ? new FileInfo(localFile).Length : 0;
+			}
+			catch (IOException)
+			{
+				localLength = 0;
+			}
+		}
+		return Math.Min(Length, (index + 1) * BLOCK_SIZE) <= localLength;
+	}
+
+	/// <summary>Block <paramref name="index"/> from the local file; null if it could not be read, to fetch it instead.</summary>
+	private byte[]? ReadLocal(long index)
+	{
+		try
+		{
+			var from = index * BLOCK_SIZE;
+			var bytes = new byte[(int)(Math.Min(Length, from + BLOCK_SIZE) - from)];
+			using var file = new FileStream(localFile!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+			file.Position = from;
+			file.ReadExactly(bytes);
+			return bytes;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			localLength = 0;
+			return null;
+		}
+	}
+
 	/// <summary>A read is waiting for the network.</summary>
 	public bool IsWaiting => Volatile.Read(ref waiting) > 0;
 
@@ -209,13 +281,13 @@ public sealed class HttpRangeStream : Stream
 	{
 		lock (locker)
 		{
-			var task = Fetch(index, ahead: false);
+			var task = IsLocal(index) && blocks.ContainsKey(index) is false && ReadLocal(index) is { } local ? Task.FromResult(local) : Fetch(index, ahead: false);
 			var aheadBlocks = Math.Max(1, ReadAheadBytes / BLOCK_SIZE);
 			if (readAhead && ReadAheadEnabled)
 			{
 				// Held or on the way, without a gap: what plays through a patch without signal.
 				var held = 0L;
-				while (held < aheadBlocks && (index + held + 1) * BLOCK_SIZE < Length && blocks.ContainsKey(index + held + 1))
+				while (held < aheadBlocks && (index + held + 1) * BLOCK_SIZE < Length && (blocks.ContainsKey(index + held + 1) || IsLocal(index + held + 1)))
 					held++;
 				var toEnd = (Length - 1) / BLOCK_SIZE - index;
 				if (held >= Math.Min(aheadBlocks, toEnd))
@@ -224,7 +296,7 @@ public sealed class HttpRangeStream : Stream
 					refilling = true;
 				if (refilling)
 					for (var next = index + 1; next <= index + aheadBlocks && next * BLOCK_SIZE < Length && aheadInFlight < AHEAD_IN_FLIGHT; next++)
-						if (!blocks.ContainsKey(next))
+						if (!blocks.ContainsKey(next) && !IsLocal(next))
 							Fetch(next, ahead: true);
 			}
 			// Least recently used first out, but never the one asked for or those ahead of it.

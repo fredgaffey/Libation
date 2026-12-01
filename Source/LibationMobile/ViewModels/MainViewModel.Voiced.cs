@@ -88,7 +88,7 @@ public partial class MainViewModel
 		}
 		catch (Exception ex)
 		{
-			Error = $"{book.Title} could not be opened: {ex.Message}";
+			Error = $"{book.Title} could not be opened: {ex.Explain()}";
 			return false;
 		}
 	}

@@ -426,7 +426,7 @@ public partial class ListeningLogViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			AudibleStatus = $"Could not get Audible's figures: {ex.Message}";
+			AudibleStatus = $"Could not get Audible's figures: {ex.Explain()}";
 		}
 		finally
 		{

@@ -232,7 +232,7 @@ public partial class BookDetailsViewModel : ObservableObject
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"Could not load details of {Item.Book.Asin}: {ex.Message}");
+				Console.WriteLine($"Could not load details of {Item.Book.Asin}: {ex.Explain()}");
 			}
 
 			var sections = new List<SeriesSectionViewModel>();
@@ -259,7 +259,7 @@ public partial class BookDetailsViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			Message = $"The series could not be loaded: {ex.Message}";
+			Message = $"The series could not be loaded: {ex.Explain()}";
 		}
 		finally
 		{

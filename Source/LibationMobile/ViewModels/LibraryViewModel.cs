@@ -401,7 +401,7 @@ public partial class LibraryViewModel : ObservableObject
 					}
 					catch (Exception ex)
 					{
-						Console.WriteLine($"PDF for {item.Book.Asin} not downloaded: {ex.Message}");
+						Console.WriteLine($"PDF for {item.Book.Asin} not downloaded: {ex.Explain()}");
 					}
 				});
 		}
@@ -414,7 +414,8 @@ public partial class LibraryViewModel : ObservableObject
 		{
 			item.State = DownloadState.NotDownloaded;
 			settings.SetDownloadTime(item.Book.Asin, null);
-			Message = $"{item.Title} could not be downloaded: {ex.Message}";
+			Message = $"{item.Title} could not be downloaded: {ex.Explain()}";
+			Console.WriteLine($"LIBATION_DOWNLOAD_FAILED {item.Book.Asin} {ex.Explain()} | {(ex as AudibleApi.ApiErrorException)?.JsonMessage} | {ex}");
 		}
 		finally
 		{
@@ -437,7 +438,7 @@ public partial class LibraryViewModel : ObservableObject
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"PDF for {item.Book.Asin} not downloaded: {ex.Message}");
+				Console.WriteLine($"PDF for {item.Book.Asin} not downloaded: {ex.Explain()}");
 			}
 		}
 	}
@@ -487,7 +488,7 @@ public partial class LibraryViewModel : ObservableObject
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"Could not send the position of {asin} to Audible: {ex.Message}");
+				Console.WriteLine($"Could not send the position of {asin} to Audible: {ex.Explain()}");
 			}
 		});
 	}

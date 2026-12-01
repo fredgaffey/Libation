@@ -202,7 +202,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		}
 		catch (Exception ex)
 		{
-			Say($"The PDF could not be opened: {ex.Message}");
+			Say($"The PDF could not be opened: {ex.Explain()}");
 		}
 	}
 
@@ -319,7 +319,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			catch (Exception ex)
 			{
 				Console.WriteLine($"Account import from the computer failed: {ex}");
-				Error = $"The account copied from your computer could not be imported: {ex.Message}";
+				Error = $"The account copied from your computer could not be imported: {ex.Explain()}";
 			}
 			finally
 			{
@@ -421,7 +421,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		catch (Exception ex)
 		{
 			CurrentPage = Page.SignIn;
-			Error = $"Sign-in did not complete: {ex.Message}";
+			Error = $"Sign-in did not complete: {ex.Explain()}";
 		}
 		finally
 		{
@@ -484,7 +484,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		catch (Exception ex)
 		{
 			Console.WriteLine($"Account import failed: {ex}");
-			Error = $"The account could not be imported: {ex.Message}";
+			Error = $"The account could not be imported: {ex.Explain()}";
 		}
 		finally
 		{
@@ -569,12 +569,12 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			}
 			catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or TimeoutException or ObjectDisposedException)
 			{
-				Error = $"{item.Title} could not be streamed: Audible stopped answering, or there is no signal. Downloaded books still play. ({ex.Message})";
+				Error = $"{item.Title} could not be streamed: Audible stopped answering, or there is no signal. Downloaded books still play. ({ex.Explain()})";
 				return;
 			}
 			catch (Exception ex)
 			{
-				Error = $"{item.Title} could not be streamed: {ex.Message}";
+				Error = $"{item.Title} could not be streamed: {ex.Explain()}";
 				return;
 			}
 		}
@@ -872,7 +872,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		}
 		catch (Exception ex)
 		{
-			Error = $"{row.Title} could not be opened: {ex.Message}";
+			Error = $"{row.Title} could not be opened: {ex.Explain()}";
 			return false;
 		}
 	}
@@ -935,7 +935,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		}
 		catch (Exception ex)
 		{
-			Error = $"{item.Title} could not be opened: {ex.Message}";
+			Error = $"{item.Title} could not be opened: {ex.Explain()}";
 			return false;
 		}
 	}

@@ -91,7 +91,7 @@ public partial class TranscriptJobs(BookTranscripts transcripts, Func<string, st
 		catch (Exception ex)
 		{
 			Console.WriteLine($"Transcribing {book.Asin} stopped: {ex}");
-			Post(() => Status = $"The transcript stopped: {ex.Message}");
+			Post(() => Status = $"The transcript stopped: {ex.Explain()}");
 		}
 		finally
 		{

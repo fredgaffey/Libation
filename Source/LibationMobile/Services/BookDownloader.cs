@@ -134,6 +134,13 @@ public class BookDownloader
 			File.Delete(encrypted);
 			progress.Report(1);
 		}
+		catch (Exception ex) when (!token.IsCancellationRequested && !IsDiskFull(ex))
+		{
+			// The downloaded file will not decode: kept, every try would fail the same way, as a resumed download whose
+			// two halves do not match. Start the next one from nothing.
+			DeletePartial(book.Asin);
+			throw new InvalidDataException($"The download was damaged and has been cleared: tap download to start it again. ({ex.Message})", ex);
+		}
 		finally
 		{
 			File.Delete(decrypted);
@@ -204,6 +211,10 @@ public class BookDownloader
 		}
 	}
 
+	/// <summary>Out of space: the download is fine, and kept, to carry on once there is room.</summary>
+	private static bool IsDiskFull(Exception ex)
+		=> ex is IOException { HResult: var h } && ((h & 0xFFFF) is 0x70 or 0x27 || h == 28);
+
 	/// <summary>Everything kept of a download that stopped part way: deleted with the book, so a download starts afresh.</summary>
 	public void DeletePartial(string asin)
 	{
@@ -262,7 +273,7 @@ public class BookDownloader
 		var total = existing + (response.Content.Headers.ContentLength ?? 0);
 
 		await using var source = await response.Content.ReadAsStreamAsync(token);
-		await using var target = new FileStream(path, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, BUFFER_SIZE);
+		await using var target = new FileStream(path, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, BUFFER_SIZE);
 
 		var buffer = new byte[BUFFER_SIZE];
 		var written = existing;

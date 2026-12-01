@@ -335,7 +335,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 			{
 				// Another app or a call has the audio. Say so rather than crash; pressing play again retries.
 				ShowStatus(ex.Message);
-				Problem?.Invoke($"{Title}: {ex.Message}");
+				Problem?.Invoke($"{Title}: {ex.Explain()}");
 			}
 		}
 		Update();

@@ -115,7 +115,7 @@ public partial class VoiceViewModel : ObservableObject
 		}
 		catch (Exception ex)
 		{
-			NeuralStatus = $"The voices could not be downloaded: {ex.Message}";
+			NeuralStatus = $"The voices could not be downloaded: {ex.Explain()}";
 		}
 		OnPropertyChanged(nameof(CanGetNeuralVoices));
 	}
