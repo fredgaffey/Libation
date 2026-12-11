@@ -13,7 +13,8 @@ export default {
     try {
       return await route(request, env);
     } catch (error) {
-      return json({ error: String(error?.message ?? error) }, 500);
+      console.error(error);
+      return new Response("Server error", { status: 500 });
     }
   },
 
@@ -28,12 +29,14 @@ async function route(request, env) {
   const path = url.pathname.replace(/\/+$/, "");
   const method = request.method;
 
-  if (path === "" || path === "/")
-    return new Response("speechwarp\n", { headers: { "content-type": "text/plain" } });
+  // Anyone without a key sees only a plain sign-in page that never lets them in, and "Not found" elsewhere: nothing
+  // says what this is.
+  if (path === "" || path === "/" || path === "/login")
+    return method === "POST" ? loginPage(true) : loginPage(false);
 
   if (path.startsWith("/api/v1/")) {
     const device = deviceFrom(request, env);
-    if (!device) return json({ error: "unauthorised" }, 401);
+    if (!device) return notFound();
     await seen(env, device, request);
 
     if (method === "POST" && path === "/api/v1/logs") return addLogs(env, device, await request.json());
@@ -45,7 +48,7 @@ async function route(request, env) {
   }
 
   if (path.startsWith("/admin/")) {
-    if (!sameSecret(bearer(request), env.ADMIN_KEY)) return json({ error: "unauthorised" }, 401);
+    if (!sameSecret(bearer(request), env.ADMIN_KEY)) return notFound();
     if (method === "GET" && path === "/admin/devices")
       return json((await env.DB.prepare("SELECT * FROM devices ORDER BY last_seen DESC").all()).results);
     if (method === "GET" && path === "/admin/logs") return readLogs(env, url.searchParams);
@@ -57,7 +60,40 @@ async function route(request, env) {
     return json({ error: "not found" }, 404);
   }
 
-  return json({ error: "not found" }, 404);
+  return notFound();
+}
+
+function notFound() {
+  return new Response("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+}
+
+/** A sign-in form like any other. Every attempt is refused after a pause, as a real one would. */
+async function loginPage(failed) {
+  if (failed) await new Promise((resolve) => setTimeout(resolve, 900 + Math.random() * 600));
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Sign in</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f5f7; --card: #fff; --text: #1d2129; --muted: #6b7280; --line: #d6d9de; --accent: #2f6fde; --error: #c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #15171a; --card: #1f2226; --text: #e6e8eb; --muted: #9aa1ab; --line: #343941; --accent: #5b8def; --error: #ef6f61; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 16px; }
+  form { width: 100%; max-width: 340px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 28px 24px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 20px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+  input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  button { width: 100%; margin-top: 22px; padding: 10px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .error { color: var(--error); font-size: 13px; margin: 0 0 4px; }
+</style></head>
+<body><form method="post" action="/login" autocomplete="on">
+<h1>Sign in</h1>
+${failed ? '<p class="error">Incorrect username or password.</p>' : ""}
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" required>
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form></body></html>`;
+  return new Response(html, { status: failed ? 401 : 200, headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" } });
 }
 
 // ---- Devices
