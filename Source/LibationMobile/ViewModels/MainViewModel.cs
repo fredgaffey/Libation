@@ -340,6 +340,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		StartupLog.Mark("library");
 		SharedDocuments.Handle(OpenSharedDocument);
 		SharedLinks.Handle(shared => _ = OpenSharedPodcastAsync(shared));
+		RemoteLog.UpdateAvailable += info => Dispatcher.UIThread.Post(() => OfferUpdate(info));
 
 		// A book asked for on the widget or by Siri, which may be what started the app.
 		if (HomeWidget.Platform is { } widget)
@@ -665,6 +666,38 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			lastTab = value;
 		if (value == Page.Downloads)
 			RefreshDownloads();
+	}
+
+	/// <summary>A newer build published on speechwarp.pebnum.com: offered at the bottom of the tabs.</summary>
+	[ObservableProperty]
+	private string? updateText;
+
+	private RemoteLog.UpdateInfo? update;
+
+	private void OfferUpdate(RemoteLog.UpdateInfo info)
+	{
+		update = info;
+		UpdateText = $"Update ready ({(string.IsNullOrEmpty(info.Version) ? "" : info.Version + ", ")}build {info.Build}) · tap to install"
+			+ (string.IsNullOrEmpty(info.Notes) ? "" : $"\n{info.Notes}");
+	}
+
+	[RelayCommand]
+	private async Task InstallUpdate()
+	{
+		if (update is not { } info || RemoteLog.Installer is not { } install)
+			return;
+		var offered = UpdateText;
+		UpdateText = "Getting the update…";
+		try
+		{
+			await install(info);
+			UpdateText = offered;
+		}
+		catch (Exception ex)
+		{
+			UpdateText = offered;
+			Error = $"The update could not be installed: {ex.Explain()}";
+		}
 	}
 
 	/// <summary>A podcast or episode shared from another app, as Apple Podcasts: opened here, and an episode played.</summary>

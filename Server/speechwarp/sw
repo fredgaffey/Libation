@@ -13,7 +13,7 @@
 set -euo pipefail
 BASE=${SPEECHWARP_URL:-https://speechwarp.pebnum.com}
 KEY=$(cat "$HOME/.config/speechwarp/admin-key")
-auth=(-H "Authorization: Bearer $KEY")
+auth=(-4 -H "Authorization: Bearer $KEY")
 case "${1:-}" in
   devices) curl -sf "${auth[@]}" "$BASE/admin/devices" | python3 -m json.tool ;;
   logs)

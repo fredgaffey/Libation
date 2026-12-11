@@ -34,6 +34,10 @@ async function route(request, env) {
   if (path === "" || path === "/" || path === "/login")
     return method === "POST" ? loginPage(true) : loginPage(false);
 
+  // iOS's installer fetches the manifest and the app itself without our headers: the secret is in the path instead.
+  const ota = path.match(/^\/ota\/([A-Za-z0-9]+)\/(manifest\.plist|app\.ipa)$/);
+  if (ota && method === "GET") return sameSecret(ota[1], env.OTA_TOKEN) ? otaFile(env, url, ota[2]) : notFound();
+
   if (path.startsWith("/api/v1/")) {
     const device = deviceFrom(request, env);
     if (!device) return notFound();
@@ -42,6 +46,8 @@ async function route(request, env) {
     if (method === "POST" && path === "/api/v1/logs") return addLogs(env, device, await request.json());
     if (method === "PUT" && path.startsWith("/api/v1/files/")) return putFile(env, device, path.slice("/api/v1/files/".length), request);
     if (method === "GET" && path === "/api/v1/commands") return deviceCommands(env, device);
+    if (method === "GET" && path === "/api/v1/update") return updateInfo(env, url);
+    if (method === "GET" && path === "/api/v1/update/android.apk") return releaseFile(env, "android");
     const done = path.match(/^\/api\/v1\/commands\/(\d+)\/done$/);
     if (method === "POST" && done) return commandDone(env, device, Number(done[1]), await request.text());
     return json({ error: "not found" }, 404);
@@ -55,6 +61,8 @@ async function route(request, env) {
     if (method === "GET" && path === "/admin/files") return listFiles(env, url.searchParams);
     if (method === "GET" && path.startsWith("/admin/files/")) return getFile(env, decodeURIComponent(path.slice("/admin/files/".length)));
     if (method === "POST" && path === "/admin/commands") return queueCommand(env, await request.json());
+    const release = path.match(/^\/admin\/releases\/(ios|android)$/);
+    if (method === "PUT" && release) return putRelease(env, release[1], request);
     if (method === "GET" && path === "/admin/commands")
       return json((await env.DB.prepare("SELECT * FROM commands ORDER BY id DESC LIMIT 100").all()).results);
     return json({ error: "not found" }, 404);
@@ -169,6 +177,63 @@ async function getFile(env, key) {
   const object = await env.FILES.get(key);
   if (!object) return json({ error: "not found" }, 404);
   return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream" } });
+}
+
+// ---- Updates: the newest build of each app, which the app offers to install
+
+/** Upload a build. Headers: x-build (a number that goes up with every build), x-version, x-notes. */
+async function putRelease(env, platform, request) {
+  const build = Number(request.headers.get("x-build"));
+  if (!Number.isInteger(build) || build <= 0) return json({ error: "x-build needed" }, 400);
+  const key = `releases/${platform}/${build}.${platform === "ios" ? "ipa" : "apk"}`;
+  await env.FILES.put(key, request.body, { httpMetadata: { contentType: platform === "ios" ? "application/octet-stream" : "application/vnd.android.package-archive" } });
+  const info = { build, version: request.headers.get("x-version") ?? "", notes: request.headers.get("x-notes") ?? "", key, uploaded: new Date().toISOString(),
+    bundleId: request.headers.get("x-bundle-id") ?? "", title: request.headers.get("x-title") ?? "Libation" };
+  await env.FILES.put(`releases/${platform}.json`, JSON.stringify(info), { httpMetadata: { contentType: "application/json" } });
+  return json(info);
+}
+
+async function latest(env, platform) {
+  const object = await env.FILES.get(`releases/${platform}.json`);
+  return object ? JSON.parse(await object.text()) : null;
+}
+
+/** ?platform=ios|android&build=N: whether a newer build is waiting, and where to install it from. */
+async function updateInfo(env, url) {
+  const platform = url.searchParams.get("platform");
+  if (platform !== "ios" && platform !== "android") return json({ error: "platform needed" }, 400);
+  const info = await latest(env, platform);
+  const current = Number(url.searchParams.get("build")) || 0;
+  if (!info || info.build <= current) return json({ available: false });
+  const installUrl = platform === "ios"
+    ? `itms-services://?action=download-manifest&url=${encodeURIComponent(`${url.origin}/ota/${env.OTA_TOKEN}/manifest.plist`)}`
+    : `${url.origin}/api/v1/update/android.apk`;
+  return json({ available: true, build: info.build, version: info.version, notes: info.notes, installUrl });
+}
+
+async function releaseFile(env, platform) {
+  const info = await latest(env, platform);
+  const object = info && await env.FILES.get(info.key);
+  if (!object) return notFound();
+  return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
+}
+
+/** What iOS reads to install the app over the air: where the .ipa is, and what it is. */
+async function otaFile(env, url, name) {
+  if (name === "app.ipa") return releaseFile(env, "ios");
+  const info = await latest(env, "ios");
+  if (!info) return notFound();
+  const escape = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>items</key><array><dict>
+<key>assets</key><array><dict><key>kind</key><string>software-package</string>
+<key>url</key><string>${escape(`${url.origin}/ota/${env.OTA_TOKEN}/app.ipa?build=${info.build}`)}</string></dict></array>
+<key>metadata</key><dict><key>bundle-identifier</key><string>${escape(info.bundleId)}</string>
+<key>bundle-version</key><string>${escape(info.version)}</string><key>kind</key><string>software</string>
+<key>title</key><string>${escape(info.title)}</string></dict>
+</dict></array></dict></plist>`;
+  return new Response(plist, { headers: { "content-type": "text/xml" } });
 }
 
 // ---- Commands

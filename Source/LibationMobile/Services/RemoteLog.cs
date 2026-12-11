@@ -45,17 +45,68 @@ public static class RemoteLog
 
 	public static bool IsOn => config is not null;
 
+	#region Updates
+
+	/// <summary>A newer build waiting on the server, and where to install it from.</summary>
+	public sealed record UpdateInfo(bool Available, long Build, string? Version, string? Notes, string? InstallUrl);
+
+	private static string platformName = "";
+	/// <summary>This build's number (CFBundleVersion, versionCode), which goes up with every published build.</summary>
+	public static long CurrentBuild { get; private set; }
+
+	/// <summary>A newer build was found: the app offers it.</summary>
+	public static event Action<UpdateInfo>? UpdateAvailable;
+
+	/// <summary>Installs from the update's address: iOS opens Apple's installer, Android downloads and asks to install.</summary>
+	public static Func<UpdateInfo, Task>? Installer { get; set; }
+
+	public static async Task<UpdateInfo?> CheckUpdateAsync()
+	{
+		if (config is null || CurrentBuild <= 0)
+			return null;
+		try
+		{
+			var json = await Http.GetStringAsync($"{config.Url}/api/v1/update?platform={platformName}&build={CurrentBuild}");
+			var info = JsonSerializer.Deserialize(json, RemoteLogJson.Default.UpdateInfo);
+			if (info is { Available: true, InstallUrl: not null })
+			{
+				Add("console", $"Update available: build {info.Build} ({info.Version}), this is {CurrentBuild}");
+				UpdateAvailable?.Invoke(info);
+			}
+			return info;
+		}
+		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>A file from the server, with this device's key: the Android update.</summary>
+	public static async Task DownloadAsync(string url, string path, CancellationToken token = default)
+	{
+		using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+		response.EnsureSuccessStatusCode();
+		Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+		await using var file = File.Create(path);
+		await response.Content.CopyToAsync(file, token);
+	}
+
+	#endregion
+
 	private sealed record Config(string Url, string DeviceKey);
 
 	internal sealed record Line(long At, string Kind, string Text);
 
 	/// <summary>Start: capture the console from here on, and send what was left from last time.</summary>
 	/// <param name="platform">"ios" or "android", with the model, as "ios iPhone14,2".</param>
-	public static void Start(string dataDirectory, string platform, string appVersion)
+	/// <param name="build">This build's number, to tell whether the server has a newer one.</param>
+	public static void Start(string dataDirectory, string platform, string appVersion, long build = 0)
 	{
 		config = LoadConfig();
 		if (config is null)
 			return;
+		platformName = platform.Split(' ')[0];
+		CurrentBuild = build;
 		RemoteLog.dataDirectory = dataDirectory;
 		pendingPath = Path.Combine(dataDirectory, "remote-log-pending.jsonl");
 		deviceId = DeviceId(dataDirectory, platform);
@@ -64,7 +115,7 @@ public static class RemoteLog
 		Http.DefaultRequestHeaders.Add("x-device-platform", platform);
 		Http.DefaultRequestHeaders.Add("x-app-version", appVersion);
 		Console.SetOut(new TeeWriter(Console.Out));
-		Add("console", $"App started ({platform}, {appVersion})");
+		Add("console", $"App started ({platform}, {appVersion}, build {build})");
 		_ = Task.Run(LoopAsync);
 	}
 
@@ -93,7 +144,10 @@ public static class RemoteLog
 		{
 			await SendAsync();
 			if (checkCommands)
+			{
 				await CheckCommandsAsync();
+				await CheckUpdateAsync();
+			}
 		});
 	}
 
@@ -103,7 +157,10 @@ public static class RemoteLog
 		{
 			await SendAsync();
 			if (DateTime.UtcNow - lastCommandCheck > CommandInterval)
+			{
 				await CheckCommandsAsync();
+				await CheckUpdateAsync();
+			}
 			await Task.Delay(SendInterval);
 		}
 	}
@@ -213,7 +270,9 @@ public static class RemoteLog
 			switch (command.Command)
 			{
 				case "ping":
-					return "pong";
+					return $"pong, build {CurrentBuild}";
+				case "update":
+					return await CheckUpdateAsync() is { Available: true } update ? $"offered build {update.Build}" : $"no newer build than {CurrentBuild}";
 				case "upload-files":
 					var sent = new List<string>();
 					foreach (var name in UploadableFiles)
@@ -344,6 +403,7 @@ internal sealed record RemoteLogCommand(long Id, string Command, JsonElement? Ar
 [JsonSerializable(typeof(RemoteLog.Line))]
 [JsonSerializable(typeof(RemoteLog.Batch))]
 [JsonSerializable(typeof(List<RemoteLogCommand>))]
+[JsonSerializable(typeof(RemoteLog.UpdateInfo))]
 internal partial class RemoteLogJson : JsonSerializerContext
 {
 }

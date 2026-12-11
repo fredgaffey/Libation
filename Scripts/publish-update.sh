@@ -1,0 +1,52 @@
+#!/bin/bash
+# Build the Libation phone app and publish it on speechwarp.pebnum.com: each phone then shows "Update ready" and
+# installs it with a tap (Android asks to confirm; iOS shows Apple's install prompt). No cable needed.
+#
+#   Scripts/publish-update.sh "what changed"            both
+#   Scripts/publish-update.sh "what changed" ios        iPhone only
+#   Scripts/publish-update.sh "what changed" android    Pixel only
+#
+# Uploads about 75 MB per app: run it on proper Wi-Fi, not a phone's hotspot.
+set -euo pipefail
+cd "$(dirname "$0")/../Source"
+
+NOTES=${1:-}
+WHICH=${2:-both}
+BASE=${SPEECHWARP_URL:-https://speechwarp.pebnum.com}
+KEY=$(cat "$HOME/.config/speechwarp/admin-key")
+BUILD=$(( ($(date +%s) - 1767225600) / 60 ))
+export DOTNET_ROOT=$HOME/.dotnet PATH=$HOME/.dotnet:$PATH
+export ANDROID_HOME=$HOME/Library/Android/sdk
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT
+
+[ -f LibationMobile/remote-log.json ] || { echo "LibationMobile/remote-log.json is missing: the app would never find updates."; exit 1; }
+
+upload() { # platform file version bundle-id
+  echo "Uploading $(du -h "$2" | cut -f1) ..."
+  curl -4 -sf -X PUT "$BASE/admin/releases/$1" -H "Authorization: Bearer $KEY" \
+    -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" \
+    -H "content-type: application/octet-stream" --data-binary @"$2"
+  echo
+}
+
+if [[ $WHICH == both || $WHICH == ios ]]; then
+  echo "== Building for iPhone, build $BUILD (about 10 minutes)"
+  dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD 2>&1 \
+    | grep -E " error |Build succeeded" | sort -u
+  APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app
+  mkdir -p "$OUT/Payload" && cp -R "$APP" "$OUT/Payload/"
+  (cd "$OUT" && zip -qry libation.ipa Payload)
+  upload ios "$OUT/libation.ipa" "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+fi
+
+if [[ $WHICH == both || $WHICH == android ]]; then
+  echo "== Building for Android, build $BUILD (about 3 minutes)"
+  dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD \
+    -p:AndroidSdkDirectory="$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME" 2>&1 | grep -E " error |Build succeeded" | sort -u
+  upload android LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.libationmobile-Signed.apk 0.1 io.github.freddygaffey.libationmobile
+fi
+
+echo "Published build $BUILD. Phones offer it the next time the app opens, or within 5 minutes while it is open."
+echo "To have them look now:  Server/speechwarp/sw cmd '*' update"

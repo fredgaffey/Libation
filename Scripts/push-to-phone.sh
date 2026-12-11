@@ -21,13 +21,15 @@ APK=LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.li
 
 [ -f LibationMobile/remote-log.json ] || echo "Note: LibationMobile/remote-log.json is missing, so this build will not send logs."
 
+# Goes up with every build, so a build published later (Scripts/publish-update.sh) is always offered as newer.
+BUILD=$(( ($(date +%s) - 1767225600) / 60 ))
 say() { printf '\n== %s\n' "$*"; }
 ok=0
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
   if [[ -z ${NO_BUILD:-} ]]; then
     say "Building for iPhone (about 10 minutes)"
-    dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false --no-restore 2>&1 \
+    dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
       | grep -E " error |Build succeeded" | sort -u
   fi
   say "Looking for the iPhone"
@@ -47,7 +49,7 @@ fi
 if [[ $WHICH == both || $WHICH == android ]]; then
   if [[ -z ${NO_BUILD:-} ]]; then
     say "Building for Android (about 3 minutes)"
-    dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk --no-restore \
+    dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD --no-restore \
       -p:AndroidSdkDirectory="$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME" 2>&1 | grep -E " error |Build succeeded" | sort -u
   fi
   say "Looking for the Pixel"

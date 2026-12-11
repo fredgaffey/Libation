@@ -30,13 +30,22 @@
 		<views:PodcastsView Grid.Row="0" IsVisible="{Binding IsPodcastsPage}" />
 		<views:DownloadsView Grid.Row="0" IsVisible="{Binding IsDownloadsPage}" />
 
-		<TextBlock
-			Grid.Row="1"
-			Margin="20,8"
-			Text="{Binding Error}"
-			IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
-			TextWrapping="Wrap"
-			Foreground="{StaticResource Lamp}" />
+		<StackPanel Grid.Row="1">
+			<TextBlock
+				Margin="20,8"
+				Text="{Binding Error}"
+				IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
+				TextWrapping="Wrap"
+				Foreground="{StaticResource Lamp}" />
+			<!-- A newer build from speechwarp.pebnum.com. -->
+			<Button
+				Margin="12,4"
+				HorizontalAlignment="Stretch"
+				Command="{Binding InstallUpdateCommand}"
+				IsVisible="{Binding UpdateText, Converter={x:Static ObjectConverters.IsNotNull}}">
+				<TextBlock Text="{Binding UpdateText}" TextWrapping="Wrap" />
+			</Button>
+		</StackPanel>
 
 		<!-- Mini player: the loaded book, one tap from resuming. -->
 		<Border

@@ -17,7 +17,14 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		// First, so everything after is logged to speechwarp.pebnum.com too.
 		RemoteLog.Start(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
 			$"ios {AppleDiagnostics.Model()} {UIKit.UIDevice.CurrentDevice.SystemVersion}",
-			NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleShortVersionString")?.ToString() ?? "?");
+			NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleShortVersionString")?.ToString() ?? "?",
+			long.TryParse(NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleVersion")?.ToString(), out var build) ? build : 0);
+		// A newer build: Apple's own installer, from the manifest on speechwarp.pebnum.com. It asks, then installs over this one.
+		RemoteLog.Installer = info =>
+		{
+			UIKit.UIApplication.SharedApplication.OpenUrl(new NSUrl(info.InstallUrl!), new UIKit.UIApplicationOpenUrlOptions(), null);
+			return System.Threading.Tasks.Task.CompletedTask;
+		};
 		AppleDiagnostics.Start();
 		// iOS plays through Apple's own audio stack: it keeps playing in the background and on the lock screen,
 		// and it works in the simulator, which SoundFlow's native libraries do not.

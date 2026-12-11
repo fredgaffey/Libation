@@ -20,7 +20,9 @@ public class Application : AvaloniaAndroidApplication<App>
 		var (model, release) = (global::Android.OS.Build.Model, global::Android.OS.Build.VERSION.Release);
 		LibationMobile.Services.RemoteLog.Start(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
 			$"android {model} {release}",
-			PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?");
+			PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?",
+			PackageManager?.GetPackageInfo(PackageName!, 0)?.LongVersionCode ?? 0);
+		LibationMobile.Services.RemoteLog.Installer = info => AndroidUpdater.InstallAsync(this, info);
 		AndroidDiagnostics.ReportLastExit(this);
 		LibationMobile.Services.MobileData.Platform = new AndroidNetworkState(this);
 		// Downloads keep the app running in the background, as iOS's background tasks do there.
