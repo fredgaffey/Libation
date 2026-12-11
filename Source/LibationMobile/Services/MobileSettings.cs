@@ -31,6 +31,7 @@ public class MobileSettings
 		public int ClipSeconds { get; set; } = 30;
 		public bool SyncPosition { get; set; } = true;
 		public bool HighQualityDownloads { get; set; } = true;
+		public bool DownloadOnMobileData { get; set; }
 		public float Nonlinearity { get; set; } = 1f;
 		public bool UseNonlinearSpeed { get; set; } = true;
 		public string? LibrarySort { get; set; }
@@ -248,6 +249,13 @@ public class MobileSettings
 	{
 		get { lock (locker) return state.HighQualityDownloads; }
 		set { lock (locker) { state.HighQualityDownloads = value; Save(); } }
+	}
+
+	/// <summary>Download on mobile data without asking. Off: downloads wait for Wi-Fi, unless allowed one by one.</summary>
+	public bool DownloadOnMobileData
+	{
+		get { lock (locker) return state.DownloadOnMobileData; }
+		set { lock (locker) { state.DownloadOnMobileData = value; Save(); } }
 	}
 
 	#region Time saved

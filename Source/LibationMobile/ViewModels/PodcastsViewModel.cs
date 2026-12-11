@@ -71,6 +71,13 @@ public partial class EpisodeItemViewModel : ObservableObject
 	private string statusText = "";
 
 	public bool IsNotDownloaded => State == DownloadState.NotDownloaded;
+	/// <summary>On mobile data with downloading there off: waiting for Wi-Fi.</summary>
+	[ObservableProperty]
+	private bool isWaitingForWifi;
+
+	/// <summary>Allowed to download on mobile data, this once: from its menu, or shared to be played now.</summary>
+	internal bool MobileDataAllowed { get; set; }
+
 	public bool IsDownloading => State == DownloadState.Downloading;
 	public bool IsDownloaded => State == DownloadState.Downloaded;
 	public bool HasProgress => Progress > 0;
@@ -92,6 +99,7 @@ public partial class EpisodeItemViewModel : ObservableObject
 		Progress = length > TimeSpan.Zero ? Math.Clamp(at / length, 0, 1) : 0;
 		var detail = State switch
 		{
+			DownloadState.Downloading when IsWaitingForWifi => "Waiting for Wi-Fi · tap to download now on mobile data",
 			DownloadState.Downloading => $"Downloading, {DownloadProgress:P0}",
 			_ when length > TimeSpan.Zero && at >= length - TimeSpan.FromSeconds(30) => "Played",
 			_ when at > TimeSpan.Zero && length > TimeSpan.Zero => $"{Format((length - at) / speed)} left at {speed:0.0}×",
@@ -372,6 +380,8 @@ public partial class PodcastsViewModel : ObservableObject
 		var row = allEpisodes.FirstOrDefault(r => r.Episode.Id == episode.Id) ?? Row(episode, item.Title);
 		// First on the page, whether or not it is among the latest.
 		SetEpisodes(allEpisodes.Where(r => r != row).Prepend(row).ToList());
+		// Shared to be listened to now: an episode is small next to a book, so it does not wait for Wi-Fi.
+		row.MobileDataAllowed = true;
 		if (row.IsNotDownloaded)
 			await DownloadAsync(row);
 		if (row.IsDownloaded)
@@ -436,6 +446,11 @@ public partial class PodcastsViewModel : ObservableObject
 		var lastPercent = -1;
 		try
 		{
+			MobileData.IsAllowedHere = await MobileData.WaitAsync(settings, () => row.MobileDataAllowed, waiting => Dispatcher.UIThread.Post(() =>
+			{
+				row.IsWaitingForWifi = waiting;
+				RefreshRow(row);
+			}), cancellation.Token);
 			await Task.Run(() => library.DownloadAsync(row.Episode, p =>
 			{
 				var percent = (int)(p * 100);
@@ -470,6 +485,10 @@ public partial class PodcastsViewModel : ObservableObject
 	[RelayCommand]
 	private void CancelDownload(EpisodeItemViewModel row) => row.DownloadCancellation?.Cancel();
 
+	/// <summary>Waiting for Wi-Fi: download now on mobile data anyway.</summary>
+	[RelayCommand]
+	private void DownloadOnMobileData(EpisodeItemViewModel row) => row.MobileDataAllowed = true;
+
 	[RelayCommand]
 	private void RemoveDownload(EpisodeItemViewModel row)
 	{
@@ -487,6 +506,9 @@ public partial class PodcastsViewModel : ObservableObject
 			PlayRequested?.Invoke(row);
 		else if (row.IsNotDownloaded)
 			await DownloadAsync(row);
+		// Waiting for Wi-Fi: a tap says download it now anyway.
+		else if (row.IsWaitingForWifi)
+			row.MobileDataAllowed = true;
 	}
 
 	public async Task<LocalBook> ToLocalBookAsync(EpisodeItemViewModel row)

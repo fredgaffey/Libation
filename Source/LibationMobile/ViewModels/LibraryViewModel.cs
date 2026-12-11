@@ -93,6 +93,13 @@ public partial class BookItemViewModel : ObservableObject
 
 	internal CancellationTokenSource? DownloadCancellation { get; set; }
 
+	/// <summary>On mobile data with downloading there off: waiting for Wi-Fi.</summary>
+	[ObservableProperty]
+	private bool isWaitingForWifi;
+
+	/// <summary>Allowed from its menu to download on mobile data, this once.</summary>
+	internal bool MobileDataAllowed { get; set; }
+
 	public BookItemViewModel(CatalogBook book, DownloadState state, Func<CatalogBook, Task<byte[]?>> loadCoverBytes)
 	{
 		Book = book;
@@ -110,6 +117,7 @@ public partial class BookItemViewModel : ObservableObject
 		StatusText = State switch
 		{
 			// Past the download's share, the file is here and being made playable offline: not stalled at 90%.
+			DownloadState.Downloading when IsWaitingForWifi => "Waiting for Wi-Fi · ⋯ to download now on mobile data",
 			DownloadState.Downloading when DownloadProgress >= BookDownloader.DOWNLOAD_SHARE
 				=> $"Downloaded · making it playable offline, {(DownloadProgress - BookDownloader.DOWNLOAD_SHARE) / (1 - BookDownloader.DOWNLOAD_SHARE):P0}",
 			DownloadState.Downloading => $"Downloading, {DownloadProgress / BookDownloader.DOWNLOAD_SHARE:P0}",
@@ -390,6 +398,11 @@ public partial class LibraryViewModel : ObservableObject
 
 		try
 		{
+			MobileData.IsAllowedHere = await MobileData.WaitAsync(settings, () => item.MobileDataAllowed, waiting => Dispatcher.UIThread.Post(() =>
+			{
+				item.IsWaitingForWifi = waiting;
+				RefreshItem(item);
+			}), cancellation.Token);
 			var api = await account.GetApiAsync();
 			await Task.Run(() => downloader.DownloadAsync(api, item.Book, progress, cancellation.Token));
 			item.State = DownloadState.Downloaded;
@@ -458,6 +471,10 @@ public partial class LibraryViewModel : ObservableObject
 
 	[RelayCommand]
 	private void CancelDownload(BookItemViewModel item) => item.DownloadCancellation?.Cancel();
+
+	/// <summary>Waiting for Wi-Fi: download now on mobile data anyway.</summary>
+	[RelayCommand]
+	private void DownloadOnMobileData(BookItemViewModel item) => item.MobileDataAllowed = true;
 
 	/// <summary>Free up space. The book stays in the library and can be downloaded again.</summary>
 	public void RemoveDownload(BookItemViewModel item)

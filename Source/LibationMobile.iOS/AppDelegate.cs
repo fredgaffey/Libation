@@ -43,6 +43,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		AudioBackend.Route = AppleAudioRoute.Describe;
 		// Created at launch, so a download that finished while the app was closed is delivered.
 		FileTransfer.Platform = new AppleFileTransfer();
+		MobileData.Platform = new AppleNetworkState();
 		FileTransfer.BackgroundWork = new AppleBackgroundWork();
 #if DEBUG
 		// LIBATION_OVERNIGHT_TEST=SECONDS: overnight voicing of the newest voiced book in Heart, for that long, now.

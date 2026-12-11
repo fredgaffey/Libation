@@ -203,6 +203,8 @@ public sealed class AppleFileTransfer : NSUrlSessionDownloadDelegate, IFileTrans
 		File.Delete(path);
 		var request = new NSMutableUrlRequest(new NSUrl(url.AbsoluteUri));
 		request["User-Agent"] = userAgent;
+		// Started on Wi-Fi with mobile data not allowed: iOS waits for Wi-Fi again rather than carry on over the phone's plan.
+		request.AllowsCellularAccess = MobileData.IsAllowedHere;
 		var task = session.CreateDownloadTask(request);
 		task.TaskDescription = path;
 		task.Resume();

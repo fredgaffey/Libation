@@ -22,6 +22,7 @@ public class Application : AvaloniaAndroidApplication<App>
 			$"android {model} {release}",
 			PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?");
 		AndroidDiagnostics.ReportLastExit(this);
+		LibationMobile.Services.MobileData.Platform = new AndroidNetworkState(this);
 		// Downloads keep the app running in the background, as iOS's background tasks do there.
 		LibationMobile.Services.FileTransfer.BackgroundWork = Downloads;
 	}

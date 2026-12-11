@@ -90,10 +90,28 @@ public sealed class BufferedRender : IDisposable
 			wake.Set();
 	}
 
+	private int underrunsReported;
+	private DateTime underrunReportedAt;
+
+	/// <summary>
+	/// Gaps the listener heard, logged at most every 10 s: the device asked for audio while playing and the queue was
+	/// empty. Only while some was queued before, so the end of a book or a pause is not one.
+	/// </summary>
+	private void ReportUnderruns()
+	{
+		var underruns = Underruns;
+		if (underruns == underrunsReported || DateTime.UtcNow - underrunReportedAt < TimeSpan.FromSeconds(10))
+			return;
+		Console.WriteLine($"Audio gap: {underruns - underrunsReported} times the queue ran dry ({underruns} in all)");
+		underrunsReported = underruns;
+		underrunReportedAt = DateTime.UtcNow;
+	}
+
 	private void Produce()
 	{
 		while (!disposed)
 		{
+			ReportUnderruns();
 			// Also never past what the device has yet to skip over, or the ring would overwrite what it is reading.
 			// Full, or still more than half full: sleep until the device, a discard or disposing wakes it. Paused, the
 			// device reads nothing, so this sleeps until playing again.

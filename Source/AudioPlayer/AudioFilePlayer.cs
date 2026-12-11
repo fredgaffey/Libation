@@ -36,6 +36,10 @@ public sealed class AudioFilePlayer : IDisposable
 		set
 		{
 			var speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+			// A real change of speed, not a ramp's small step: what the output has queued at the old speed (up to 2 s
+			// on iOS) is played again from the same place, so the new speed is heard now. Where first, since it counts
+			// the queued audio at the old speed.
+			TimeSpan? replayFrom = Math.Abs(speed - Speed) >= RESYNC_SPEED_CHANGE && output.BufferedFrames > 0 ? Position : null;
 			if (locker.TryEnter())
 			{
 				try { stretcher.Speed = speed; }
@@ -48,8 +52,13 @@ public sealed class AudioFilePlayer : IDisposable
 			}
 			if (source is IReadsAhead ahead)
 				ahead.Speed = speed;
+			if (replayFrom is TimeSpan at)
+				Seek(at);
 		}
 	}
+
+	/// <summary>A change of speed this big replays what the output has queued, at the new speed.</summary>
+	private const float RESYNC_SPEED_CHANGE = 0.3f;
 
 	/// <summary>Output gain, where 1 is unchanged.</summary>
 	public float Volume

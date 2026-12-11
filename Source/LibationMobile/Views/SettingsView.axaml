@@ -662,6 +662,14 @@
 					</StackPanel>
 					<ToggleSwitch Grid.Column="1" IsChecked="{Binding HighQualityDownloads}" OnContent="" OffContent="" Margin="12,0,0,0" />
 				</Grid>
+				<Grid ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+					<StackPanel VerticalAlignment="Center">
+						<TextBlock Text="Download on mobile data" FontSize="15" />
+						<TextBlock Classes="muted" TextWrapping="Wrap" FontSize="13"
+							Text="Off: downloads wait for Wi-Fi. Each one's menu can still download it now. Streaming is not affected." />
+					</StackPanel>
+					<ToggleSwitch Grid.Column="1" IsChecked="{Binding DownloadOnMobileData}" OnContent="" OffContent="" Margin="12,0,0,0" />
+				</Grid>
 				<TextBlock Classes="section" Text="Series" />
 				<Grid ColumnDefinitions="*,Auto">
 					<StackPanel VerticalAlignment="Center">

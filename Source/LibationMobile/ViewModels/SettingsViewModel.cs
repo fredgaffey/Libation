@@ -330,6 +330,16 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		}
 	}
 
+	public bool DownloadOnMobileData
+	{
+		get => settings.DownloadOnMobileData;
+		set
+		{
+			settings.DownloadOnMobileData = value;
+			OnPropertyChanged();
+		}
+	}
+
 	public bool HighQualityDownloads
 	{
 		get => settings.HighQualityDownloads;

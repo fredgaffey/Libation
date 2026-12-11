@@ -17,8 +17,13 @@ public sealed class AppleAudioOutput : IAudioOutput
 	private readonly AVAudioSourceNode sourceNode;
 	/// <summary>Decoding and speed change run ahead on their own thread; the real-time callback only copies.</summary>
 	private readonly BufferedRender buffer;
-	/// <summary>Refilled when half is left: 200 ms in hand at worst, as much as the device takes in two of its longest calls.</summary>
-	private static readonly TimeSpan BufferAhead = TimeSpan.FromMilliseconds(400);
+	/// <summary>
+	/// Refilled when half is left: a second in hand at worst. It was 400 ms, and listeners heard short silences in
+	/// downloaded books (2026-12): any hitch in decoding over 200 ms, as reading on into the file's next block with the
+	/// screen locked, emptied it. A big change of speed refills it at once (AudioFilePlayer.Speed), so speed still
+	/// changes straight away.
+	/// </summary>
+	private static readonly TimeSpan BufferAhead = TimeSpan.FromSeconds(2);
 	private readonly int channels;
 	private readonly AVAudioFormat format;
 	private readonly NSObject configurationObserver;

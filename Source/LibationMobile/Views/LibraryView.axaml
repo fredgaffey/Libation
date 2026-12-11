@@ -252,6 +252,8 @@
 											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).MarkFinishedCommand}" CommandParameter="{Binding}" />
 										<MenuItem Header="Mark as not started" IsVisible="{Binding HasProgress}"
 											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).MarkNotStartedCommand}" CommandParameter="{Binding}" />
+										<MenuItem Header="Download now on mobile data" IsVisible="{Binding IsWaitingForWifi}"
+											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.DownloadOnMobileDataCommand}" CommandParameter="{Binding}" />
 										<MenuItem Header="Cancel download" IsVisible="{Binding IsDownloading}"
 											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.CancelDownloadCommand}" CommandParameter="{Binding}" />
 										<MenuItem Header="Remove download" IsVisible="{Binding IsDownloaded}"
