@@ -31,11 +31,13 @@ if [[ $WHICH == both || $WHICH == ios ]]; then
       | grep -E " error |Build succeeded" | sort -u
   fi
   say "Looking for the iPhone"
-  if xcrun devicectl list devices 2>/dev/null | grep $IPHONE | grep -q "available"; then
-    if xcrun devicectl device install app --device $IPHONE "$IOS_APP" 2>&1 | grep -q "App installed"; then
+  if xcrun devicectl list devices 2>/dev/null | grep $IPHONE | grep -q "available (paired)"; then
+    result=$(xcrun devicectl device install app --device $IPHONE "$IOS_APP" 2>&1)
+    if grep -q "App installed" <<<"$result"; then
       echo "Installed on the iPhone."; ok=1
     else
-      echo "The iPhone did not take it: unlock it and run this again."
+      echo "The iPhone did not take it (unlock it and run this again):"
+      grep -m1 "ERROR" <<<"$result"
     fi
   else
     echo "iPhone not found. Plug it in with a cable and unlock it (a hotspot from the phone itself does not work)."
