@@ -16,6 +16,12 @@ public class Application : AvaloniaAndroidApplication<App>
 	public override void OnCreate()
 	{
 		base.OnCreate();
+		// First, so everything after is logged to speechwarp.pebnum.com too.
+		var (model, release) = (global::Android.OS.Build.Model, global::Android.OS.Build.VERSION.Release);
+		LibationMobile.Services.RemoteLog.Start(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
+			$"android {model} {release}",
+			PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?");
+		AndroidDiagnostics.ReportLastExit(this);
 		// Downloads keep the app running in the background, as iOS's background tasks do there.
 		LibationMobile.Services.FileTransfer.BackgroundWork = Downloads;
 	}

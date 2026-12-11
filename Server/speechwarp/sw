@@ -1,0 +1,35 @@
+#!/bin/bash
+# Read logs and send commands to the Libation app through speechwarp.pebnum.com.
+#
+#   sw devices                         devices and when each was last seen
+#   sw logs [device] [key=value ...]   log lines, oldest first; keys: kind, since, until, q, limit
+#                                      e.g. sw logs ios-5aee554c kind=error since=2026-12-11
+#   sw files [device]                  uploaded files
+#   sw get <key> [out]                 download an uploaded file
+#   sw cmd <device|*> <command>        queue a command: ping, upload-files, list-files, diagnostics (iOS)
+#   sw commands                        recent commands and their results
+#
+# The admin key is read from ~/.config/speechwarp/admin-key.
+set -euo pipefail
+BASE=${SPEECHWARP_URL:-https://speechwarp.pebnum.com}
+KEY=$(cat "$HOME/.config/speechwarp/admin-key")
+auth=(-H "Authorization: Bearer $KEY")
+case "${1:-}" in
+  devices) curl -sf "${auth[@]}" "$BASE/admin/devices" | python3 -m json.tool ;;
+  logs)
+    shift; query=()
+    if [[ $# -gt 0 && "$1" != *=* ]]; then query+=(--data-urlencode "device=$1"); shift; fi
+    for kv in "$@"; do query+=(--data-urlencode "$kv"); done
+    curl -sfG "${auth[@]}" "$BASE/admin/logs" "${query[@]}" | python3 -c '
+import json, sys, datetime
+for l in json.load(sys.stdin):
+    at = datetime.datetime.fromtimestamp(l["at"] / 1000).strftime("%m-%d %H:%M:%S")
+    print(f"{at} {l[\"device\"]} {l[\"kind\"]:<10} {l[\"text\"]}")' ;;
+  files) curl -sfG "${auth[@]}" "$BASE/admin/files" ${2:+--data-urlencode "device=$2"} | python3 -c '
+import json, sys
+for f in json.load(sys.stdin): print(f"{f[\"uploaded\"][:19]}  {f[\"size\"]:>10}  {f[\"key\"]}")' ;;
+  get) curl -sf "${auth[@]}" "$BASE/admin/files/$2" -o "${3:-$(basename "$2")}"; echo "saved ${3:-$(basename "$2")}" ;;
+  cmd) curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}"; echo ;;
+  commands) curl -sf "${auth[@]}" "$BASE/admin/commands" | python3 -m json.tool ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

@@ -1,0 +1,191 @@
+// speechwarp.pebnum.com: where the Libation phone app sends its logs, files and crash reports, and asks for commands.
+//
+// Devices authenticate with DEVICE_KEY and a device id; they can only add logs and files, and fetch their own
+// commands. Reading anything, and queueing commands, needs ADMIN_KEY. Both are Worker secrets.
+
+const MAX_LINES = 2000;           // per log request
+const MAX_LINE = 8000;            // characters kept of one line
+const MAX_FILE = 20 * 1024 * 1024;
+const KEEP_DAYS = 60;             // older log lines are deleted by the daily clean-up
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await route(request, env);
+    } catch (error) {
+      return json({ error: String(error?.message ?? error) }, 500);
+    }
+  },
+
+  // Daily: drop old log lines, so the database stays small.
+  async scheduled(_event, env) {
+    await env.DB.prepare("DELETE FROM logs WHERE received < ?").bind(Date.now() - KEEP_DAYS * 86400000).run();
+  },
+};
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  const method = request.method;
+
+  if (path === "" || path === "/")
+    return new Response("speechwarp\n", { headers: { "content-type": "text/plain" } });
+
+  if (path.startsWith("/api/v1/")) {
+    const device = deviceFrom(request, env);
+    if (!device) return json({ error: "unauthorised" }, 401);
+    await seen(env, device, request);
+
+    if (method === "POST" && path === "/api/v1/logs") return addLogs(env, device, await request.json());
+    if (method === "PUT" && path.startsWith("/api/v1/files/")) return putFile(env, device, path.slice("/api/v1/files/".length), request);
+    if (method === "GET" && path === "/api/v1/commands") return deviceCommands(env, device);
+    const done = path.match(/^\/api\/v1\/commands\/(\d+)\/done$/);
+    if (method === "POST" && done) return commandDone(env, device, Number(done[1]), await request.text());
+    return json({ error: "not found" }, 404);
+  }
+
+  if (path.startsWith("/admin/")) {
+    if (!sameSecret(bearer(request), env.ADMIN_KEY)) return json({ error: "unauthorised" }, 401);
+    if (method === "GET" && path === "/admin/devices")
+      return json((await env.DB.prepare("SELECT * FROM devices ORDER BY last_seen DESC").all()).results);
+    if (method === "GET" && path === "/admin/logs") return readLogs(env, url.searchParams);
+    if (method === "GET" && path === "/admin/files") return listFiles(env, url.searchParams);
+    if (method === "GET" && path.startsWith("/admin/files/")) return getFile(env, decodeURIComponent(path.slice("/admin/files/".length)));
+    if (method === "POST" && path === "/admin/commands") return queueCommand(env, await request.json());
+    if (method === "GET" && path === "/admin/commands")
+      return json((await env.DB.prepare("SELECT * FROM commands ORDER BY id DESC LIMIT 100").all()).results);
+    return json({ error: "not found" }, 404);
+  }
+
+  return json({ error: "not found" }, 404);
+}
+
+// ---- Devices
+
+/** The device id, if the request carries the device key; null otherwise. */
+function deviceFrom(request, env) {
+  if (!sameSecret(bearer(request), env.DEVICE_KEY)) return null;
+  const id = request.headers.get("x-device-id") ?? "";
+  return /^[A-Za-z0-9._-]{4,64}$/.test(id) ? id : null;
+}
+
+async function seen(env, device, request) {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO devices (id, name, platform, app_version, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+     ON CONFLICT(id) DO UPDATE SET last_seen = ?5,
+       name = COALESCE(?2, name), platform = COALESCE(?3, platform), app_version = COALESCE(?4, app_version)`)
+    .bind(device, header(request, "x-device-name"), header(request, "x-device-platform"), header(request, "x-app-version"), now)
+    .run();
+}
+
+// ---- Logs
+
+/** Body: { lines: [{ at: ms, kind: "console", text: "..." }] }. */
+async function addLogs(env, device, body) {
+  const lines = Array.isArray(body?.lines) ? body.lines.slice(0, MAX_LINES) : [];
+  const received = Date.now();
+  const insert = env.DB.prepare("INSERT INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)");
+  const batch = lines
+    .filter((l) => typeof l?.text === "string")
+    .map((l) => insert.bind(device, Number.isFinite(l.at) ? l.at : received, received, String(l.kind ?? "console").slice(0, 20), l.text.slice(0, MAX_LINE)));
+  // D1 takes a batch in one round trip; very large ones are split.
+  for (let i = 0; i < batch.length; i += 500) await env.DB.batch(batch.slice(i, i + 500));
+  return json({ stored: batch.length });
+}
+
+/** ?device=&kind=&since=(ms or ISO)&until=&q=(text contains)&limit= ; newest last. */
+async function readLogs(env, params) {
+  const where = [];
+  const values = [];
+  const add = (sql, value) => { where.push(sql); values.push(value); };
+  if (params.get("device")) add("device = ?", params.get("device"));
+  if (params.get("kind")) add("kind = ?", params.get("kind"));
+  if (params.get("since")) add("at >= ?", time(params.get("since")));
+  if (params.get("until")) add("at <= ?", time(params.get("until")));
+  if (params.get("q")) add("text LIKE ?", `%${params.get("q")}%`);
+  const limit = Math.min(Number(params.get("limit")) || 500, 5000);
+  const sql = `SELECT * FROM (SELECT * FROM logs ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at DESC, id DESC LIMIT ${limit}) ORDER BY at, id`;
+  return json((await env.DB.prepare(sql).bind(...values).all()).results);
+}
+
+function time(value) {
+  return /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+}
+
+// ---- Files: whole log files, crash reports
+
+async function putFile(env, device, name, request) {
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(name)) return json({ error: "bad file name" }, 400);
+  const length = Number(request.headers.get("content-length") ?? 0);
+  if (length > MAX_FILE) return json({ error: "too large" }, 413);
+  const key = `${device}/${new Date().toISOString().replace(/[:.]/g, "-")}-${name}`;
+  await env.FILES.put(key, request.body, { httpMetadata: { contentType: request.headers.get("content-type") ?? "application/octet-stream" } });
+  return json({ stored: key });
+}
+
+async function listFiles(env, params) {
+  const listed = await env.FILES.list({ prefix: params.get("device") ? params.get("device") + "/" : undefined, limit: 1000 });
+  return json(listed.objects.map((o) => ({ key: o.key, size: o.size, uploaded: o.uploaded })).sort((a, b) => (a.uploaded < b.uploaded ? 1 : -1)));
+}
+
+async function getFile(env, key) {
+  const object = await env.FILES.get(key);
+  if (!object) return json({ error: "not found" }, 404);
+  return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream" } });
+}
+
+// ---- Commands
+
+/** Body: { device: "id" or "*", command: "upload-files", args: {...} }. */
+async function queueCommand(env, body) {
+  if (typeof body?.device !== "string" || typeof body?.command !== "string") return json({ error: "device and command needed" }, 400);
+  const result = await env.DB.prepare("INSERT INTO commands (device, command, args, created) VALUES (?, ?, ?, ?)")
+    .bind(body.device, body.command, body.args === undefined ? null : JSON.stringify(body.args), Date.now()).run();
+  return json({ id: result.meta.last_row_id });
+}
+
+/** Commands not yet done for this device. A command for every device ("*") is done once per device. */
+async function deviceCommands(env, device) {
+  const own = (await env.DB.prepare("SELECT id, command, args FROM commands WHERE device = ? AND done IS NULL ORDER BY id").bind(device).all()).results;
+  const everyone = (await env.DB.prepare(
+    `SELECT id, command, args FROM commands c WHERE device = '*' AND created > ?
+       AND NOT EXISTS (SELECT 1 FROM logs WHERE device = ? AND kind = 'command-done' AND text = 'command ' || c.id)
+     ORDER BY id`).bind(Date.now() - 7 * 86400000, device).all()).results;
+  return json([...own, ...everyone].map((c) => ({ id: c.id, command: c.command, args: c.args ? JSON.parse(c.args) : null })));
+}
+
+async function commandDone(env, device, id, result) {
+  const command = await env.DB.prepare("SELECT device FROM commands WHERE id = ?").bind(id).first();
+  if (!command) return json({ error: "not found" }, 404);
+  if (command.device === device)
+    await env.DB.prepare("UPDATE commands SET done = ?, result = ? WHERE id = ?").bind(Date.now(), result.slice(0, MAX_LINE), id).run();
+  else if (command.device === "*")
+    await env.DB.prepare("INSERT INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, 'command-done', ?)").bind(device, Date.now(), Date.now(), `command ${id}`).run();
+  else return json({ error: "not yours" }, 403);
+  return json({ ok: true });
+}
+
+// ---- Helpers
+
+function bearer(request) {
+  const value = request.headers.get("authorization") ?? "";
+  return value.startsWith("Bearer ") ? value.slice(7) : "";
+}
+
+function header(request, name) {
+  const value = request.headers.get(name);
+  return value ? value.slice(0, 100) : null;
+}
+
+/** Compared in time that does not depend on where they differ. */
+function sameSecret(given, expected) {
+  if (!expected || typeof given !== "string" || given.length !== expected.length) return false;
+  let difference = 0;
+  for (let i = 0; i < given.length; i++) difference |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return difference === 0;
+}
+
+function json(value, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+}

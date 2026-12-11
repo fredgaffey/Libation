@@ -29,6 +29,11 @@
     <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.400" />
   </ItemGroup>
 
+  <!-- Where to send logs (speechwarp.pebnum.com) and the device key: kept out of git, and the app runs without it. -->
+  <ItemGroup Condition="Exists('remote-log.json')">
+    <EmbeddedResource Include="remote-log.json" LogicalName="LibationMobile.remote-log.json" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="LibationMobile.Tests" />
   </ItemGroup>

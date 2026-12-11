@@ -14,6 +14,11 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 {
 	protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
 	{
+		// First, so everything after is logged to speechwarp.pebnum.com too.
+		RemoteLog.Start(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+			$"ios {AppleDiagnostics.Model()} {UIKit.UIDevice.CurrentDevice.SystemVersion}",
+			NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleShortVersionString")?.ToString() ?? "?");
+		AppleDiagnostics.Start();
 		// iOS plays through Apple's own audio stack: it keeps playing in the background and on the lock screen,
 		// and it works in the simulator, which SoundFlow's native libraries do not.
 		AudioBackend.OpenSource = path => new AppleAudioFileSource(path);

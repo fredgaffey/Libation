@@ -89,6 +89,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>Add a line to errors.log, which is read off the phone when something went wrong.</summary>
 	private void LogError(string value)
 	{
+		RemoteLog.Add("error", value);
 		try
 		{
 			if (new FileInfo(errorLog) is { Exists: true, Length: > 256 * 1024 })

@@ -1,0 +1,12 @@
+// speechwarp.pebnum.com: logs and remote control for the Libation phone app.
+// Secrets (set with `wrangler secret put`, never in this file): DEVICE_KEY, ADMIN_KEY.
+{
+  "name": "speechwarp",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  "routes": [{ "pattern": "speechwarp.pebnum.com", "custom_domain": true }],
+  "d1_databases": [{ "binding": "DB", "database_name": "speechwarp", "database_id": "REPLACE_AFTER_CREATE", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "speechwarp-files" }],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "observability": { "enabled": true }
+}

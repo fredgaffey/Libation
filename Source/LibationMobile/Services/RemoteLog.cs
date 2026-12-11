@@ -1,0 +1,349 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace LibationMobile.Services;
+
+/// <summary>
+/// Sends what the app logs to speechwarp.pebnum.com, and does what is asked of it there, so a problem on a phone can be
+/// looked into without the phone being plugged in. Lines are kept in a file until sent, so nothing is lost offline or
+/// when iOS closes the app; they go in batches when there is a connection.
+///
+/// Off unless the build carries remote-log.json (url and device key), which is kept out of git. The Audible sign-in
+/// is never sent.
+/// </summary>
+public static class RemoteLog
+{
+	/// <summary>Sent at most this often, and sooner once this many lines are waiting.</summary>
+	private static readonly TimeSpan SendInterval = TimeSpan.FromMinutes(1);
+	private const int SEND_AT_LINES = 300;
+	/// <summary>Commands are asked for this often while the app runs, and whenever it comes to the front.</summary>
+	private static readonly TimeSpan CommandInterval = TimeSpan.FromMinutes(5);
+	/// <summary>Kept if the server cannot be reached for a long time: the newest, up to this size.</summary>
+	private const long MAX_PENDING_BYTES = 8 * 1024 * 1024;
+	/// <summary>Files the server can ask for. Never the Audible sign-in (audible-identity.json).</summary>
+	private static readonly string[] UploadableFiles =
+		["events.jsonl", "errors.log", "startup.log", "listening-log.json", "listening-elsewhere.json", "experiments.json", "settings.json"];
+
+	private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+	private static readonly Lock Locker = new();
+	private static readonly List<Line> Queue = [];
+	private static Config? config;
+	private static string dataDirectory = "";
+	private static string pendingPath = "";
+	private static string deviceId = "";
+	private static int sending;
+	private static DateTime lastCommandCheck;
+
+	public static bool IsOn => config is not null;
+
+	private sealed record Config(string Url, string DeviceKey);
+
+	internal sealed record Line(long At, string Kind, string Text);
+
+	/// <summary>Start: capture the console from here on, and send what was left from last time.</summary>
+	/// <param name="platform">"ios" or "android", with the model, as "ios iPhone14,2".</param>
+	public static void Start(string dataDirectory, string platform, string appVersion)
+	{
+		config = LoadConfig();
+		if (config is null)
+			return;
+		RemoteLog.dataDirectory = dataDirectory;
+		pendingPath = Path.Combine(dataDirectory, "remote-log-pending.jsonl");
+		deviceId = DeviceId(dataDirectory, platform);
+		Http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", config.DeviceKey);
+		Http.DefaultRequestHeaders.Add("x-device-id", deviceId);
+		Http.DefaultRequestHeaders.Add("x-device-platform", platform);
+		Http.DefaultRequestHeaders.Add("x-app-version", appVersion);
+		Console.SetOut(new TeeWriter(Console.Out));
+		Add("console", $"App started ({platform}, {appVersion})");
+		_ = Task.Run(LoopAsync);
+	}
+
+	/// <summary>A line of its own kind: "error", "event", "metric", "diagnostic".</summary>
+	public static void Add(string kind, string text)
+	{
+		if (config is null || string.IsNullOrEmpty(text))
+			return;
+		var line = new Line(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), kind, text);
+		bool full;
+		lock (Locker)
+		{
+			Queue.Add(line);
+			full = Queue.Count >= SEND_AT_LINES;
+		}
+		if (full)
+			_ = Task.Run(SendAsync);
+	}
+
+	/// <summary>The app came to the front, or is leaving it: send now, and see if anything is asked.</summary>
+	public static void Nudge(bool checkCommands)
+	{
+		if (config is null)
+			return;
+		_ = Task.Run(async () =>
+		{
+			await SendAsync();
+			if (checkCommands)
+				await CheckCommandsAsync();
+		});
+	}
+
+	private static async Task LoopAsync()
+	{
+		while (true)
+		{
+			await SendAsync();
+			if (DateTime.UtcNow - lastCommandCheck > CommandInterval)
+				await CheckCommandsAsync();
+			await Task.Delay(SendInterval);
+		}
+	}
+
+	/// <summary>Everything waiting: first to the file, then the file to the server, which is emptied once it has it.</summary>
+	private static async Task SendAsync()
+	{
+		if (config is null || Interlocked.Exchange(ref sending, 1) == 1)
+			return;
+		try
+		{
+			SaveQueue();
+			if (!File.Exists(pendingPath))
+				return;
+			var lines = new List<Line>();
+			foreach (var text in File.ReadLines(pendingPath))
+			{
+				try
+				{
+					if (JsonSerializer.Deserialize(text, RemoteLogJson.Default.Line) is { } line)
+						lines.Add(line);
+				}
+				catch (JsonException)
+				{
+					// Cut off as the app was closed mid-write: dropped.
+				}
+			}
+			for (var i = 0; i < lines.Count; i += 1000)
+			{
+				var batch = new Batch(lines.Skip(i).Take(1000).ToList());
+				using var content = new StringContent(JsonSerializer.Serialize(batch, RemoteLogJson.Default.Batch), Encoding.UTF8, "application/json");
+				using var response = await Http.PostAsync(config.Url + "/api/v1/logs", content);
+				if (!response.IsSuccessStatusCode)
+					return;
+			}
+			// Lines added while sending went to the queue, not the file: the file is all sent.
+			File.Delete(pendingPath);
+		}
+		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+		{
+			// Offline: kept for next time. Not logged, which would only add to what waits.
+		}
+		finally
+		{
+			Volatile.Write(ref sending, 0);
+		}
+	}
+
+	private static void SaveQueue()
+	{
+		List<Line> lines;
+		lock (Locker)
+		{
+			if (Queue.Count == 0)
+				return;
+			lines = [.. Queue];
+			Queue.Clear();
+		}
+		var text = new StringBuilder();
+		foreach (var line in lines)
+			text.Append(JsonSerializer.Serialize(line, RemoteLogJson.Default.Line)).Append('\n');
+		try
+		{
+			// A long time offline: the oldest half goes, rather than filling the phone.
+			if (new FileInfo(pendingPath) is { Exists: true, Length: > MAX_PENDING_BYTES } info)
+			{
+				var kept = File.ReadAllLines(pendingPath);
+				File.WriteAllLines(pendingPath, kept.Skip(kept.Length / 2));
+			}
+			File.AppendAllText(pendingPath, text.ToString());
+		}
+		catch (IOException)
+		{
+		}
+	}
+
+	#region Commands
+
+	private static async Task CheckCommandsAsync()
+	{
+		if (config is null)
+			return;
+		lastCommandCheck = DateTime.UtcNow;
+		try
+		{
+			var commands = JsonSerializer.Deserialize(await Http.GetStringAsync(config.Url + "/api/v1/commands"), RemoteLogJson.Default.ListRemoteLogCommand) ?? [];
+			foreach (var command in commands)
+			{
+				var result = await RunAsync(command);
+				using var content = new StringContent(result, Encoding.UTF8, "text/plain");
+				using var _ = await Http.PostAsync($"{config.Url}/api/v1/commands/{command.Id}/done", content);
+			}
+		}
+		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException)
+		{
+		}
+	}
+
+	/// <summary>Things the server can ask for. Each answers in a line, which the server keeps with the command.</summary>
+	public static Func<string, JsonElement?, Task<string>>? PlatformCommand { get; set; }
+
+	private static async Task<string> RunAsync(RemoteLogCommand command)
+	{
+		Add("console", $"Remote command {command.Id}: {command.Command}");
+		try
+		{
+			switch (command.Command)
+			{
+				case "ping":
+					return "pong";
+				case "upload-files":
+					var sent = new List<string>();
+					foreach (var name in UploadableFiles)
+						if (await UploadAsync(Path.Combine(dataDirectory, name)))
+							sent.Add(name);
+					return "sent " + string.Join(", ", sent);
+				case "list-files":
+					return string.Join("\n", Directory.EnumerateFiles(dataDirectory, "*", SearchOption.AllDirectories)
+						.Select(f => $"{Path.GetRelativePath(dataDirectory, f)} {new FileInfo(f).Length}"));
+				default:
+					return PlatformCommand is { } platform ? await platform(command.Command, command.Args) : $"unknown command {command.Command}";
+			}
+		}
+		catch (Exception ex)
+		{
+			return $"failed: {ex.Message}";
+		}
+	}
+
+	/// <summary>A whole file, as a log or crash report, to the server's file store.</summary>
+	public static async Task<bool> UploadAsync(string path, string? name = null)
+	{
+		if (config is null || !File.Exists(path) || Path.GetFileName(path) == "audible-identity.json")
+			return false;
+		await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+		using var content = new StreamContent(file);
+		using var response = await Http.PutAsync($"{config.Url}/api/v1/files/{Uri.EscapeDataString(name ?? Path.GetFileName(path))}", content);
+		return response.IsSuccessStatusCode;
+	}
+
+	#endregion
+
+	private static Config? LoadConfig()
+	{
+		try
+		{
+			using var stream = typeof(RemoteLog).Assembly.GetManifestResourceStream("LibationMobile.remote-log.json");
+			if (stream is null)
+				return null;
+			using var json = JsonDocument.Parse(stream);
+			var url = json.RootElement.GetProperty("url").GetString()?.TrimEnd('/');
+			var key = json.RootElement.GetProperty("deviceKey").GetString();
+			return string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key) ? null : new Config(url, key);
+		}
+		catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>This install's id, made once: "ios-" or "android-" and random letters.</summary>
+	private static string DeviceId(string dataDirectory, string platform)
+	{
+		var path = Path.Combine(dataDirectory, "device-id");
+		try
+		{
+			if (File.Exists(path) && File.ReadAllText(path).Trim() is { Length: >= 4 } saved)
+				return saved;
+			var id = $"{platform.Split(' ')[0]}-{Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4))}";
+			File.WriteAllText(path, id);
+			return id;
+		}
+		catch (IOException)
+		{
+			return platform.Split(' ')[0] + "-unsaved";
+		}
+	}
+
+	internal sealed record Batch(List<Line> Lines);
+
+	/// <summary>Writes to the console as before, and each line to the queue.</summary>
+	private sealed class TeeWriter(TextWriter original) : TextWriter
+	{
+		private readonly StringBuilder current = new();
+		private readonly Lock writeLocker = new();
+
+		public override Encoding Encoding => original.Encoding;
+
+		public override void Write(char value)
+		{
+			original.Write(value);
+			Feed(value.ToString());
+		}
+
+		public override void Write(string? value)
+		{
+			if (value is null)
+				return;
+			original.Write(value);
+			Feed(value);
+		}
+
+		public override void WriteLine(string? value)
+		{
+			original.WriteLine(value);
+			Feed(value + "\n");
+		}
+
+		public override void Flush() => original.Flush();
+
+		private void Feed(string text)
+		{
+			List<string>? lines = null;
+			lock (writeLocker)
+			{
+				foreach (var c in text)
+				{
+					if (c == '\n')
+					{
+						(lines ??= []).Add(current.ToString().TrimEnd('\r'));
+						current.Clear();
+					}
+					else if (current.Length < 16000)
+						current.Append(c);
+				}
+			}
+			if (lines is not null)
+				foreach (var line in lines)
+					Add("console", line);
+		}
+	}
+}
+
+/// <summary>Something asked of the app on speechwarp.pebnum.com.</summary>
+internal sealed record RemoteLogCommand(long Id, string Command, JsonElement? Args);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(RemoteLog.Line))]
+[JsonSerializable(typeof(RemoteLog.Batch))]
+[JsonSerializable(typeof(List<RemoteLogCommand>))]
+internal partial class RemoteLogJson : JsonSerializerContext
+{
+}

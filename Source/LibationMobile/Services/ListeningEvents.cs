@@ -45,6 +45,7 @@ public class ListeningEvents(string dataDirectory)
 		try
 		{
 			var line = JsonSerializer.Serialize(e, ListeningEventsJsonContext.Default.ListeningEvent) + "\n";
+			RemoteLog.Add("event", line.TrimEnd());
 			lock (locker)
 				File.AppendAllText(path, line, NoMark);
 		}

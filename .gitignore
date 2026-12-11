@@ -386,3 +386,4 @@ node_modules
 # The widget's generated Xcode project and build output (see LibationMobile.iOS/Widget/build-widget.sh)
 Source/LibationMobile.iOS/Widget/build/
 Source/LibationMobile.iOS/Widget/LibationWidget.xcodeproj/
+Source/LibationMobile/remote-log.json

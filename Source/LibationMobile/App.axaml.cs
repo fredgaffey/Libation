@@ -59,12 +59,18 @@ public partial class App : Application
 				activation.Activated += (_, e) =>
 				{
 					if (e.Kind == ActivationKind.Background)
+					{
 						vm.OnAppResumed();
+						Services.RemoteLog.Nudge(checkCommands: true);
+					}
 				};
 				activation.Deactivated += (_, e) =>
 				{
 					if (e.Kind == ActivationKind.Background)
+					{
 						vm.OnAppBackgrounded();
+						Services.RemoteLog.Nudge(checkCommands: false);
+					}
 				};
 			}
 		}
