@@ -5,7 +5,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-06-01",
   "routes": [{ "pattern": "speechwarp.pebnum.com", "custom_domain": true }],
-  "d1_databases": [{ "binding": "DB", "database_name": "speechwarp", "database_id": "REPLACE_AFTER_CREATE", "migrations_dir": "migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "speechwarp", "database_id": "59f0a390-ccbf-4473-b1fc-596ec6bf372b", "migrations_dir": "migrations" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "speechwarp-files" }],
   "triggers": { "crons": ["17 3 * * *"] },
   "observability": { "enabled": true }

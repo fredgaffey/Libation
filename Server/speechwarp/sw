@@ -24,10 +24,13 @@ case "${1:-}" in
 import json, sys, datetime
 for l in json.load(sys.stdin):
     at = datetime.datetime.fromtimestamp(l["at"] / 1000).strftime("%m-%d %H:%M:%S")
-    print(f"{at} {l[\"device\"]} {l[\"kind\"]:<10} {l[\"text\"]}")' ;;
+    device, kind, text = l["device"], l["kind"], l["text"]
+    print(f"{at} {device} {kind:<10} {text}")' ;;
   files) curl -sfG "${auth[@]}" "$BASE/admin/files" ${2:+--data-urlencode "device=$2"} | python3 -c '
 import json, sys
-for f in json.load(sys.stdin): print(f"{f[\"uploaded\"][:19]}  {f[\"size\"]:>10}  {f[\"key\"]}")' ;;
+for f in json.load(sys.stdin):
+    uploaded, size, key = f["uploaded"][:19], f["size"], f["key"]
+    print(f"{uploaded}  {size:>10}  {key}")' ;;
   get) curl -sf "${auth[@]}" "$BASE/admin/files/$2" -o "${3:-$(basename "$2")}"; echo "saved ${3:-$(basename "$2")}" ;;
   cmd) curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}"; echo ;;
   commands) curl -sf "${auth[@]}" "$BASE/admin/commands" | python3 -m json.tool ;;
