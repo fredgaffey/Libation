@@ -53,6 +53,16 @@
       <BuildOutput>$(_WidgetPlatform)</BuildOutput>
       <CodesignEntitlements Condition="'$(_WidgetPlatform)' == 'Debug-iphoneos'">$(_WidgetProducts)/LibationWidgetExtension.entitlements</CodesignEntitlements>
     </AdditionalAppExtensions>
+  </ItemGroup>
+  <!-- The share extension, from the same script: Libation in the share sheet, for podcasts shared from other apps. -->
+  <ItemGroup Condition="Exists('$(_WidgetProducts)/$(_WidgetPlatform)/LibationShareExtension.appex')">
+    <AdditionalAppExtensions Include="$(_WidgetProducts)">
+      <Name>LibationShareExtension</Name>
+      <BuildOutput>$(_WidgetPlatform)</BuildOutput>
+      <CodesignEntitlements Condition="'$(_WidgetPlatform)' == 'Debug-iphoneos'">$(_WidgetProducts)/LibationShareExtension.entitlements</CodesignEntitlements>
+    </AdditionalAppExtensions>
+  </ItemGroup>
+  <ItemGroup Condition="Exists('$(_WidgetProducts)/$(_WidgetPlatform)/LibationWidgetBridge.framework')">
     <NativeReference Include="$(_WidgetProducts)/$(_WidgetPlatform)/LibationWidgetBridge.framework">
       <Kind>Framework</Kind>
       <SmartLink>False</SmartLink>

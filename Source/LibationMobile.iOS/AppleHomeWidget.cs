@@ -59,8 +59,9 @@ public sealed class AppleHomeWidget : IHomeWidget
 		this.mediaSession = mediaSession;
 		CFNotificationCenter.Darwin.AddObserver(COMMAND_POSTED, null, (_, _) => TakeCommand(), CFNotificationSuspensionBehavior.DeliverImmediately);
 		// Pressed while the app was suspended or closed: picked up when it comes back.
-		UIApplication.Notifications.ObserveDidBecomeActive((_, _) => TakeCommand());
+		UIApplication.Notifications.ObserveDidBecomeActive((_, _) => { TakeCommand(); TakeShared(); });
 		TakeCommand();
+		TakeShared();
 	}
 
 	public void Show(WidgetInfo info)
@@ -136,6 +137,10 @@ public sealed class AppleHomeWidget : IHomeWidget
 				break;
 			case "play":
 				mediaSession.RequestPlay();
+				break;
+			// The share extension: a podcast shared from another app, left in the keychain.
+			case "shared":
+				TakeShared();
 				break;
 			case "open" when Uri.UnescapeDataString(link.AbsolutePath.Trim('/')) is { Length: > 0 } bookId:
 				Open(bookId, play: false);
@@ -263,6 +268,18 @@ public sealed class AppleHomeWidget : IHomeWidget
 		=> $"state: {(Read("state") is byte[] state ? System.Text.Encoding.UTF8.GetString(state) : "none")}; cover: {Read("cover")?.Length.ToString() ?? "none"} bytes";
 
 	private static void Remove(string account) => SecKeyChain.Remove(Query(account));
+
+	/// <summary>
+	/// What the share extension (Widget/Share) was given, as a podcast link from Apple Podcasts: taken once, when the
+	/// extension opens the app, or when the app next comes to the front if iOS did not let it.
+	/// </summary>
+	private static void TakeShared()
+	{
+		if (Read("shared") is not byte[] shared)
+			return;
+		Remove("shared");
+		LibationMobile.Services.SharedLinks.Receive(System.Text.Encoding.UTF8.GetString(shared));
+	}
 
 	[DllImport("@rpath/LibationWidgetBridge.framework/LibationWidgetBridge", EntryPoint = "libation_widget_reload")]
 	private static extern void ReloadWidgets();

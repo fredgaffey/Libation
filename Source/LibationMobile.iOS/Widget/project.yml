@@ -65,6 +65,35 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).intents
         PRODUCT_NAME: LibationIntentsExtension
+  # "Libation" in the share sheet: a podcast or episode shared from Apple Podcasts or another app is handed to the app,
+  # through the shared keychain, and the app opened to play it.
+  LibationShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Share, Shared]
+    entitlements:
+      path: Share/Share.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)io.github.freddygaffey.libation.shared]
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: Libation
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LibationKeychainGroup: $(AppIdentifierPrefix)io.github.freddygaffey.libation.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).share
+        PRODUCT_NAME: LibationShareExtension
   # What the app needs that only Swift can do: asking WidgetKit to redraw, and speech to text (SpeechAnalyzer).
   LibationWidgetBridge:
     type: framework
