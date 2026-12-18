@@ -256,6 +256,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			: NowPlaying?.Book.Path is { } open && File.Exists(open) ? open
 			: Library?.AllDownloaded().Select(b => Library.BookPath(b.Book.Asin)).FirstOrDefault(File.Exists);
 		PhoneTests.BookPath = TestBook;
+		PhoneTests.Books = () => Library?.AllDownloaded()
+			.Select(b => (b.Book.Asin, b.Title, Library.BookPath(b.Book.Asin), b.Book.Length))
+			.Where(b => File.Exists(b.Item3)).ToList() ?? [];
 		RemoteLog.QuickCommands = () => settings.DebugMode;
 		Debug = new DebugViewModel(settings, TestBook, () => { if (NowPlaying is { IsPlaying: true } np) np.PlayPause(); });
 		localAnnotations = new LocalAnnotations(Path.Combine(dataDirectory, "annotations.json"));

@@ -15,6 +15,15 @@ public interface IAudioEncoder
 {
 	/// <summary>Encode mono samples to <paramref name="path"/>. <paramref name="codec"/> is "aac" (AAC-LC) or "aach" (HE-AAC).</summary>
 	void Encode(ReadOnlySpan<float> mono, int sampleRate, string path, string codec, int bitrate);
+
+	/// <summary>Start a file to write a little at a time, at the sound's own rate (AAC only): for whole books.</summary>
+	IAudioWriter Begin(string path, int sampleRate, int bitrate);
+}
+
+/// <summary>A file being encoded a piece at a time; finished on Dispose.</summary>
+public interface IAudioWriter : IDisposable
+{
+	void Write(ReadOnlySpan<float> mono);
 }
 
 public static class AudioEncoder
@@ -53,6 +62,12 @@ public static class PhoneTests
 	/// <summary>Set by the app: the book to test with (the one open, or any downloaded), so the server can start a run.</summary>
 	public static Func<string?>? BookPath { get; set; }
 
+	/// <summary>Set by the app: every downloaded book, for tests that choose one.</summary>
+	public static Func<IReadOnlyList<(string Id, string Title, string Path, TimeSpan Length)>>? Books { get; set; }
+
+	/// <summary>Length of each piece a whole book is sent in: about 7 MB at 64 kbps.</summary>
+	private static readonly TimeSpan Piece = TimeSpan.FromMinutes(30);
+
 	private static int running;
 
 	/// <summary>What a test is given: the book to use, a way to report a line (screen and server), and when to stop.</summary>
@@ -66,6 +81,7 @@ public static class PhoneTests
 	{
 		["formats"] = ("decode, speed-up and encode speeds, and each smaller format's loss at 1× and 4×", c => Run(c.BookPath, c.Say, c.Token)),
 		["decode"] = ("how fast this phone decodes the book", c => Task.Run(() => DecodeOnly(c), c.Token)),
+		["book"] = ("uploads a whole downloaded book (the one nearest 10 hours) as AAC 64k mono in 30-minute pieces, on Wi-Fi only", WholeBook),
 		["clip"] = ("uploads a minute of the book (from 10 min in, mono WAV, about 5 MB) for scoring on the Mac", Clip),
 	};
 
@@ -98,6 +114,62 @@ public static class PhoneTests
 		var name = $"clip-{Path.GetFileNameWithoutExtension(c.BookPath)}-{from.TotalSeconds:0}s.wav";
 		c.Say(await RemoteLog.UploadAsync(path, name) ? $"Clip sent: {name}, {new FileInfo(path).Length / 1_000_000.0:0.0} MB" : "Clip: upload failed");
 		File.Delete(path);
+	}
+
+	/// <summary>
+	/// A whole book for scoring and training on the Mac: the downloaded one nearest an ordinary 10 hours, re-encoded to
+	/// AAC 64k mono (as good as the original to a recognizer) and sent in 30-minute pieces, stopping if Wi-Fi is lost.
+	/// </summary>
+	private static async Task WholeBook(Context c)
+	{
+		var books = Books?.Invoke() ?? [];
+		if (books.Count == 0)
+		{
+			c.Say("Book: none downloaded");
+			return;
+		}
+		var book = books.OrderBy(b => Math.Abs((b.Length - TimeSpan.FromHours(10)).TotalMinutes)).First();
+		c.Say($"Book: {book.Title} ({book.Id}), {book.Length.TotalHours:0.0} h");
+		using var source = AudioBackend.OpenSource(book.Path);
+		var rate = source.SampleRate;
+		var pieces = (int)Math.Ceiling(source.Duration / Piece);
+		Directory.CreateDirectory(SamplesDirectory);
+		var path = Path.Combine(SamplesDirectory, "piece.m4a");
+		var sent = 0L;
+		for (var i = 0; i < pieces; i++)
+		{
+			c.Token.ThrowIfCancellationRequested();
+			if (MobileData.IsOnMobileData)
+			{
+				c.Say($"Book: stopped at piece {i + 1} of {pieces}: on mobile data. Run again on Wi-Fi to carry on.");
+				return;
+			}
+			var frames = (long)Math.Min(Piece.TotalSeconds * rate, (source.Duration.TotalSeconds - i * Piece.TotalSeconds) * rate);
+			using (var writer = AudioEncoder.Platform!.Begin(path, rate, 64000))
+			{
+				// Ten seconds at a time: a whole piece at once would be hundreds of MB.
+				var step = 10 * rate;
+				for (long done = 0; done < frames; done += step)
+				{
+					var count = (int)Math.Min(step, frames - done);
+					var chunk = Read(source, count * source.Channels, out _);
+					if (chunk.Length == 0)
+						break;
+					writer.Write(Mono(chunk, source.Channels, chunk.Length / source.Channels));
+				}
+			}
+			var name = $"book-{book.Id}-{i:000}-of-{pieces:000}.m4a";
+			if (!await RemoteLog.UploadAsync(path, name))
+			{
+				c.Say($"Book: piece {i + 1} of {pieces} failed to upload; stopped");
+				return;
+			}
+			sent += new FileInfo(path).Length;
+			if (i % 4 == 3 || i == pieces - 1)
+				c.Say($"Book: {i + 1} of {pieces} pieces sent, {sent / 1_000_000} MB");
+		}
+		File.Delete(path);
+		c.Say($"Book: all {pieces} pieces of {book.Id} sent");
 	}
 
 	private static void DecodeOnly(Context c)

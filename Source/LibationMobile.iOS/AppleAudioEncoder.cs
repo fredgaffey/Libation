@@ -52,6 +52,43 @@ public sealed class AppleAudioEncoder : IAudioEncoder
 		}
 	}
 
+	public IAudioWriter Begin(string path, int sampleRate, int bitrate) => new Writer(path, sampleRate, bitrate);
+
+	private sealed class Writer : IAudioWriter
+	{
+		private readonly AVAudioFile file;
+		private readonly AVAudioPcmBuffer buffer;
+
+		public Writer(string path, int sampleRate, int bitrate)
+		{
+			File.Delete(path);
+			var settings = new AudioSettings { Format = AudioFormatType.MPEG4AAC, SampleRate = sampleRate, NumberChannels = 1, EncoderBitRate = bitrate };
+			file = new AVAudioFile(NSUrl.FromFilename(path), settings, AVAudioCommonFormat.PCMFloat32, false, out var error);
+			if (error is not null)
+				throw new IOException(error.LocalizedDescription);
+			buffer = new AVAudioPcmBuffer(file.ProcessingFormat, CHUNK);
+		}
+
+		public unsafe void Write(ReadOnlySpan<float> mono)
+		{
+			var channel = ((float**)buffer.FloatChannelData)[0];
+			for (var offset = 0; offset < mono.Length; offset += (int)CHUNK)
+			{
+				var count = Math.Min((int)CHUNK, mono.Length - offset);
+				mono.Slice(offset, count).CopyTo(new Span<float>(channel, count));
+				buffer.FrameLength = (uint)count;
+				if (!file.WriteFromBuffer(buffer, out var error) || error is not null)
+					throw new IOException(error?.LocalizedDescription ?? "the encoder refused it");
+			}
+		}
+
+		public void Dispose()
+		{
+			buffer.Dispose();
+			file.Dispose();
+		}
+	}
+
 	/// <summary>Mono samples at <paramref name="fromRate"/>, converted to <paramref name="to"/>'s rate by AVAudioConverter.</summary>
 	private static unsafe float[] Resample(ReadOnlySpan<float> mono, int fromRate, AVAudioFormat to)
 	{
