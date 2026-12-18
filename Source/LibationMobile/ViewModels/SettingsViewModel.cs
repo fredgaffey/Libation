@@ -370,8 +370,14 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		UpdateStatus = "Getting the newest build…";
 		try
 		{
-			var info = await RemoteLog.InstallLatestAsync();
-			UpdateStatus = info is null ? "Nothing published, or the server could not be reached" : $"Installing build {info.Build}: confirm on the prompt";
+			if (await RemoteLog.CheckUpdateAsync(latest: true) is { Available: true } newest && newest.Build == RemoteLog.CurrentBuild)
+				UpdateStatus = $"You already have the newest build ({newest.Build})";
+			else
+			{
+				var info = await RemoteLog.InstallLatestAsync();
+				UpdateStatus = info is null ? "Nothing published, or the server could not be reached"
+					: $"Build {info.Build}: tap Install on the prompt, then wait for the icon on the Home Screen";
+			}
 		}
 		catch (Exception ex)
 		{

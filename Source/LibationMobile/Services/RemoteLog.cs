@@ -173,6 +173,7 @@ public static class RemoteLog
 
 	private static async Task LoopAsync()
 	{
+		await UploadHistoryOnceAsync();
 		while (true)
 		{
 			await SendAsync();
@@ -311,6 +312,31 @@ public static class RemoteLog
 		catch (Exception ex)
 		{
 			return $"failed: {ex.Message}";
+		}
+	}
+
+	/// <summary>
+	/// The history kept on the phone (launches, errors, listening events), sent by itself once for each new build, so
+	/// what happened before an update reaches the server without being asked for. Small: kilobytes to a few megabytes.
+	/// </summary>
+	private static async Task UploadHistoryOnceAsync()
+	{
+		var marker = Path.Combine(dataDirectory, "remote-log-history-sent");
+		try
+		{
+			if (File.Exists(marker) && File.ReadAllText(marker).Trim() == CurrentBuild.ToString())
+				return;
+			var sent = new List<string>();
+			foreach (var name in UploadableFiles)
+				if (await UploadAsync(Path.Combine(dataDirectory, name)))
+					sent.Add(name);
+			Add("console", $"History sent for build {CurrentBuild}: {string.Join(", ", sent)}");
+			if (sent.Count > 0)
+				File.WriteAllText(marker, CurrentBuild.ToString());
+		}
+		catch (Exception ex) when (ex is IOException or HttpRequestException or TaskCanceledException or UnauthorizedAccessException)
+		{
+			// Offline: tried again next launch.
 		}
 	}
 
