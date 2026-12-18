@@ -1,0 +1,405 @@
+using AudioPlayer;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace LibationMobile.Services;
+
+/// <summary>Writes audio in a compressed format, for the phone tests and later for storing books smaller.</summary>
+public interface IAudioEncoder
+{
+	/// <summary>Encode mono samples to <paramref name="path"/>. <paramref name="codec"/> is "aac" (AAC-LC) or "aach" (HE-AAC).</summary>
+	void Encode(ReadOnlySpan<float> mono, int sampleRate, string path, string codec, int bitrate);
+}
+
+public static class AudioEncoder
+{
+	public static IAudioEncoder? Platform { get; set; }
+}
+
+/// <summary>
+/// Measurements made on the phone itself, from Settings → Debug or the server's "phone-tests" command: how fast it
+/// decodes, speeds up and encodes, and how much each smaller format loses, at 1× and when sped up. Loss is measured
+/// three ways: the difference in sound (dB, over the speech band), whether the phone's speech recognizer still hears
+/// the same words, and whether the syllable counter still finds the same rate. Results go to the screen and the server.
+/// </summary>
+public static class PhoneTests
+{
+	/// <summary>A format tried, by codec and bit rate (mono).</summary>
+	public sealed record Format(string Codec, int Bitrate)
+	{
+		public string Name => $"{(Codec == "aach" ? "HE-AAC" : "AAC")} {Bitrate / 1000}k";
+		public string FileName => $"{Codec}-{Bitrate / 1000}k.m4a";
+	}
+
+	public static readonly IReadOnlyList<Format> Formats =
+	[
+		new("aac", 96000), new("aac", 64000), new("aac", 48000), new("aac", 32000),
+		new("aach", 48000), new("aach", 32000), new("aach", 24000), new("aach", 16000),
+	];
+
+	private const float FAST = 4f;
+	private static readonly TimeSpan Excerpt = TimeSpan.FromSeconds(60);
+
+	/// <summary>Where the encoded excerpts are left, to listen to afterwards.</summary>
+	public static string SamplesDirectory => Path.Combine(Path.GetTempPath(), "phone-tests");
+
+	/// <summary>Set by the app: the book to test with (the one open, or any downloaded), so the server can start a run.</summary>
+	public static Func<string?>? BookPath { get; set; }
+
+	private static int running;
+
+	/// <summary>Run every test on <paramref name="bookPath"/>. Each result line goes to <paramref name="line"/> and the server.</summary>
+	public static async Task<string> RunAsync(string bookPath, Action<string> line, CancellationToken token)
+	{
+		if (Interlocked.Exchange(ref running, 1) == 1)
+			return "Tests already running";
+		var report = new StringBuilder();
+		void Say(string text)
+		{
+			report.AppendLine(text);
+			RemoteLog.Add("test", text);
+			line(text);
+		}
+		try
+		{
+			await Task.Run(() => Run(bookPath, Say, token), token);
+		}
+		catch (OperationCanceledException)
+		{
+			Say("Stopped.");
+		}
+		catch (Exception ex)
+		{
+			Say($"Failed: {ex.GetType().Name}: {ex.Message}");
+		}
+		finally
+		{
+			Volatile.Write(ref running, 0);
+		}
+		return report.ToString();
+	}
+
+	private static async Task Run(string bookPath, Action<string> say, CancellationToken token)
+	{
+		var started = Stopwatch.StartNew();
+		say($"Phone tests, build {RemoteLog.BinaryHash} · {Path.GetFileName(bookPath)}");
+		Directory.CreateDirectory(SamplesDirectory);
+
+		// Decoding: five minutes of the book, straight from the file.
+		using var source = AudioBackend.OpenSource(bookPath);
+		var rate = source.SampleRate;
+		var channels = source.Channels;
+		say($"Book: {rate} Hz, {channels} channel(s), {new FileInfo(bookPath).Length * 8 / source.Duration.TotalSeconds / 1000:0} kbps, {source.Duration:h\\:mm\\:ss}");
+		var from = TimeSpan.FromSeconds(Math.Min(600, Math.Max(0, source.Duration.TotalSeconds - 400)));
+		source.Seek(from);
+		var decodeSeconds = Math.Min(300, source.Duration.TotalSeconds - from.TotalSeconds);
+		var all = Read(source, (int)(decodeSeconds * rate), out var decodeTime);
+		say($"Decode: {decodeSeconds / decodeTime.TotalSeconds:0}× real time");
+		token.ThrowIfCancellationRequested();
+
+		var original = Mono(all, channels, (int)(Excerpt.TotalSeconds * rate));
+
+		// Speeding up: the same minute at the speeds used most.
+		foreach (var speed in new[] { 1f, 3f, 4.5f })
+		{
+			var watch = Stopwatch.StartNew();
+			Stretch(original, rate, speed);
+			say($"Speed up to {speed}×: {Excerpt.TotalSeconds / watch.Elapsed.TotalSeconds:0}× real time");
+		}
+		token.ThrowIfCancellationRequested();
+
+		var originalFast = Stretch(original, rate, FAST);
+		var originalPath = Path.Combine(SamplesDirectory, "original.m4a");
+		File.Delete(originalPath);
+
+		// Speech recognition of the original, as the words each format is held to.
+		var words = new Dictionary<string, string?>();
+		var canHear = Transcriber.Platform is { IsAvailable: true } && !MobileData.IsOnMobileData;
+		if (canHear)
+		{
+			words["1x"] = await HearAsync(original, rate, "original-1x", token);
+			words["fast"] = await HearAsync(originalFast, rate, "original-fast", token);
+			say($"Speech recognition, original at {FAST}× vs 1×: {Agreement(words["1x"], words["fast"]):P0} of words the same");
+		}
+		else
+			say("Speech recognition: skipped (not available, or on mobile data)");
+
+		var syllablesOriginal = SyllableRate(original, rate);
+		say($"Syllables: original {syllablesOriginal:0.0}/s");
+		say("Format | size/hour | encode | decode | sound diff 1× / 4× | words 1× / 4× | syllables");
+
+		foreach (var format in Formats)
+		{
+			token.ThrowIfCancellationRequested();
+			var path = Path.Combine(SamplesDirectory, format.FileName);
+			try
+			{
+				var encodeWatch = Stopwatch.StartNew();
+				AudioEncoder.Platform!.Encode(original, rate, path, format.Codec, format.Bitrate);
+				var encode = Excerpt.TotalSeconds / encodeWatch.Elapsed.TotalSeconds;
+				var mbPerHour = new FileInfo(path).Length / Excerpt.TotalHours / 1_000_000;
+
+				using var back = AudioBackend.OpenSource(path);
+				// HE-AAC of a 22 kHz book is made at 44 kHz: back to the book's rate (pairs averaged; nothing is above 11 kHz).
+				var factor = Math.Max(1, back.SampleRate / rate);
+				var decoded = Mono(Read(back, original.Length * factor * back.Channels, out var decodeBack), back.Channels, original.Length * factor);
+				if (factor == 2)
+				{
+					var halved = new float[decoded.Length / 2];
+					for (var i = 0; i < halved.Length; i++)
+						halved[i] = (decoded[2 * i] + decoded[2 * i + 1]) / 2;
+					decoded = halved;
+				}
+				var decode = Excerpt.TotalSeconds / Math.Max(decodeBack.TotalSeconds, 0.001);
+
+				var diff = SoundDifference(original, decoded, rate);
+				var decodedFast = Stretch(decoded, rate, FAST);
+				var diffFast = SoundDifference(originalFast, decodedFast, rate);
+
+				var heard = "–";
+				if (canHear)
+				{
+					var at1 = Agreement(words["1x"], await HearAsync(decoded, rate, format.Codec + "-1x", token));
+					var atFast = Agreement(words["fast"], await HearAsync(decodedFast, rate, format.Codec + "-fast", token));
+					heard = $"{at1:P0} / {atFast:P0}";
+				}
+				var syllables = SyllableRate(decoded, rate);
+				say($"{format.Name} | {mbPerHour:0.0} MB | {encode:0}× | {decode:0}× | {diff:0.0} / {diffFast:0.0} dB | {heard} | {syllables:0.0}/s");
+			}
+			catch (Exception ex) when (ex is not OperationCanceledException)
+			{
+				say($"{format.Name} | failed: {ex.Message}");
+			}
+		}
+		say($"Done in {started.Elapsed.TotalSeconds:0} s. Sound diff: lower is closer (under ~2 dB is hard to hear). Words: how many the recognizer hears the same as in the original.");
+	}
+
+	private static float[] Read(IPcmSource source, int samples, out TimeSpan took)
+	{
+		var all = new float[samples];
+		var watch = Stopwatch.StartNew();
+		var filled = 0;
+		while (filled < samples)
+		{
+			var read = source.Read(all.AsSpan(filled, Math.Min(16384, samples - filled)));
+			if (read <= 0)
+				break;
+			filled += read;
+		}
+		took = watch.Elapsed;
+		return filled == samples ? all : all[..filled];
+	}
+
+	private static float[] Mono(float[] interleaved, int channels, int frames)
+	{
+		frames = Math.Min(frames, interleaved.Length / channels);
+		var mono = new float[frames];
+		for (var f = 0; f < frames; f++)
+		{
+			var sum = 0f;
+			for (var c = 0; c < channels; c++)
+				sum += interleaved[f * channels + c];
+			mono[f] = sum / channels;
+		}
+		return mono;
+	}
+
+	private static float[] Stretch(float[] mono, int rate, float speed)
+	{
+		using var stretcher = AudioBackend.CreateStretcher(rate, 1);
+		stretcher.Speed = speed;
+		var output = new List<float>(mono.Length);
+		var chunk = new float[8192];
+		for (var i = 0; i < mono.Length; i += 4096)
+		{
+			stretcher.Write(mono.AsSpan(i, Math.Min(4096, mono.Length - i)));
+			int read;
+			while ((read = stretcher.Read(chunk)) > 0)
+				output.AddRange(chunk.AsSpan(0, read));
+		}
+		stretcher.Flush();
+		int rest;
+		while ((rest = stretcher.Read(chunk)) > 0)
+			output.AddRange(chunk.AsSpan(0, rest));
+		return output.ToArray();
+	}
+
+	private static double? SyllableRate(float[] mono, int rate)
+	{
+		var counter = new SyllableCounter(rate, 1);
+		counter.Reset(0);
+		counter.Write(mono);
+		return counter.Rate(TimeSpan.FromSeconds(mono.Length / (double)rate), TimeSpan.FromSeconds(10));
+	}
+
+	/// <summary>
+	/// How different two recordings sound, in dB: the speech band's spectrum (100 Hz to 8 kHz, in 32 bands) averaged
+	/// over each second, compared second by second. Averaging over a second makes it blind to the codec's small delay.
+	/// </summary>
+	private static double SoundDifference(float[] a, float[] b, int rate)
+	{
+		var seconds = Math.Min(a.Length, b.Length) / rate;
+		if (seconds == 0)
+			return double.NaN;
+		double total = 0;
+		var count = 0;
+		for (var s = 0; s < seconds; s++)
+		{
+			var sa = BandLevels(a.AsSpan(s * rate, rate), rate);
+			var sb = BandLevels(b.AsSpan(s * rate, rate), rate);
+			for (var i = 0; i < sa.Length; i++)
+			{
+				// Silence is not compared: below this, neither is heard.
+				if (sa[i] < -70 && sb[i] < -70)
+					continue;
+				var d = sa[i] - sb[i];
+				total += d * d;
+				count++;
+			}
+		}
+		return count == 0 ? 0 : Math.Sqrt(total / count);
+	}
+
+	/// <summary>Average level in dB of 32 bands, log-spaced from 100 Hz to 8 kHz, over <paramref name="samples"/>.</summary>
+	private static double[] BandLevels(ReadOnlySpan<float> samples, int rate)
+	{
+		const int N = 2048;
+		const int BANDS = 32;
+		var power = new double[N / 2];
+		var re = new double[N];
+		var im = new double[N];
+		var frames = 0;
+		for (var start = 0; start + N <= samples.Length; start += N / 2)
+		{
+			for (var i = 0; i < N; i++)
+			{
+				re[i] = samples[start + i] * (0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (N - 1)));
+				im[i] = 0;
+			}
+			Fft(re, im);
+			for (var i = 0; i < N / 2; i++)
+				power[i] += re[i] * re[i] + im[i] * im[i];
+			frames++;
+		}
+		var levels = new double[BANDS];
+		for (var band = 0; band < BANDS; band++)
+		{
+			var lo = 100 * Math.Pow(80, band / (double)BANDS);
+			var hi = 100 * Math.Pow(80, (band + 1) / (double)BANDS);
+			int first = (int)(lo * N / rate), last = Math.Max(first + 1, (int)(hi * N / rate));
+			double sum = 0;
+			for (var i = first; i < last && i < N / 2; i++)
+				sum += power[i];
+			levels[band] = 10 * Math.Log10(sum / Math.Max(1, frames) / (last - first) + 1e-12);
+		}
+		return levels;
+	}
+
+	private static void Fft(double[] re, double[] im)
+	{
+		var n = re.Length;
+		for (int i = 1, j = 0; i < n; i++)
+		{
+			var bit = n >> 1;
+			for (; (j & bit) != 0; bit >>= 1)
+				j ^= bit;
+			j ^= bit;
+			if (i < j)
+			{
+				(re[i], re[j]) = (re[j], re[i]);
+				(im[i], im[j]) = (im[j], im[i]);
+			}
+		}
+		for (var len = 2; len <= n; len <<= 1)
+		{
+			var angle = -2 * Math.PI / len;
+			double wr = Math.Cos(angle), wi = Math.Sin(angle);
+			for (var i = 0; i < n; i += len)
+			{
+				double cr = 1, ci = 0;
+				for (var k = 0; k < len / 2; k++)
+				{
+					int a = i + k, b = a + len / 2;
+					var tr = re[b] * cr - im[b] * ci;
+					var ti = re[b] * ci + im[b] * cr;
+					re[b] = re[a] - tr; im[b] = im[a] - ti;
+					re[a] += tr; im[a] += ti;
+					(cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
+				}
+			}
+		}
+	}
+
+	/// <summary>The words the phone's speech recognizer hears in <paramref name="mono"/>; null if it could not.</summary>
+	private static async Task<string?> HearAsync(float[] mono, int rate, string name, CancellationToken token)
+	{
+		var path = Path.Combine(SamplesDirectory, name + ".wav");
+		WriteWav(path, mono, rate);
+		var language = System.Globalization.CultureInfo.CurrentUICulture.Name is { Length: > 0 } culture ? culture : "en-US";
+		var text = new StringBuilder();
+		try
+		{
+			await Transcriber.Platform!.TranscribeAsync(path, 0, language, l => text.Append(' ').Append(l.Text), _ => { }, token);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			Console.WriteLine($"Phone tests: speech recognition of {name} failed: {ex.Message}");
+			return null;
+		}
+		finally
+		{
+			File.Delete(path);
+		}
+		return text.ToString();
+	}
+
+	/// <summary>The share of <paramref name="reference"/>'s words that <paramref name="heard"/> has, in order (1 − word error rate).</summary>
+	public static double? Agreement(string? reference, string? heard)
+	{
+		if (reference is null || heard is null)
+			return null;
+		static string[] Words(string text) => text.ToLowerInvariant()
+			.Split((char[])[' ', '\n', '\t', '.', ',', '!', '?', ';', ':', '"', '“', '”'], StringSplitOptions.RemoveEmptyEntries);
+		var r = Words(reference);
+		var h = Words(heard);
+		if (r.Length == 0)
+			return null;
+		var previous = new int[h.Length + 1];
+		var current = new int[h.Length + 1];
+		for (var j = 0; j <= h.Length; j++)
+			previous[j] = j;
+		for (var i = 1; i <= r.Length; i++)
+		{
+			current[0] = i;
+			for (var j = 1; j <= h.Length; j++)
+				current[j] = Math.Min(Math.Min(previous[j] + 1, current[j - 1] + 1), previous[j - 1] + (r[i - 1] == h[j - 1] ? 0 : 1));
+			(previous, current) = (current, previous);
+		}
+		return Math.Max(0, 1 - previous[h.Length] / (double)r.Length);
+	}
+
+	private static void WriteWav(string path, float[] mono, int rate)
+	{
+		using var file = new BinaryWriter(File.Create(path));
+		file.Write("RIFF"u8);
+		file.Write(36 + mono.Length * 2);
+		file.Write("WAVEfmt "u8);
+		file.Write(16);
+		file.Write((short)1);
+		file.Write((short)1);
+		file.Write(rate);
+		file.Write(rate * 2);
+		file.Write((short)2);
+		file.Write((short)16);
+		file.Write("data"u8);
+		file.Write(mono.Length * 2);
+		foreach (var sample in mono)
+			file.Write((short)Math.Clamp(sample * 32767f, -32768f, 32767f));
+	}
+}

@@ -32,6 +32,8 @@ public class MobileSettings
 		public bool SyncPosition { get; set; } = true;
 		public bool HighQualityDownloads { get; set; } = true;
 		public bool DownloadOnMobileData { get; set; }
+		public bool DebugMode { get; set; }
+		public int ListenedKbps { get; set; } = 64;
 		public float Nonlinearity { get; set; } = 1f;
 		public bool UseNonlinearSpeed { get; set; } = true;
 		public string? LibrarySort { get; set; }
@@ -252,6 +254,20 @@ public class MobileSettings
 	}
 
 	/// <summary>Download on mobile data without asking. Off: downloads wait for Wi-Fi, unless allowed one by one.</summary>
+	/// <summary>Settings → Debug: the phone tests and settings still being tried.</summary>
+	public bool DebugMode
+	{
+		get { lock (locker) return state.DebugMode; }
+		set { lock (locker) { state.DebugMode = value; Save(); } }
+	}
+
+	/// <summary>The quality books listened to are kept at, in kbps (mono), once they are made smaller.</summary>
+	public int ListenedKbps
+	{
+		get { lock (locker) return state.ListenedKbps; }
+		set { lock (locker) { state.ListenedKbps = value; Save(); } }
+	}
+
 	public bool DownloadOnMobileData
 	{
 		get { lock (locker) return state.DownloadOnMobileData; }

@@ -82,6 +82,7 @@ public partial class App : Application
 				{
 					if (e.Kind == ActivationKind.Background)
 					{
+						Services.RemoteLog.IsInForeground = true;
 						vm.OnAppResumed();
 						Services.RemoteLog.Nudge(checkCommands: true);
 					}
@@ -90,6 +91,7 @@ public partial class App : Application
 				{
 					if (e.Kind == ActivationKind.Background)
 					{
+						Services.RemoteLog.IsInForeground = false;
 						if (OperatingSystem.IsIOS() && mainView is { } shown)
 							LaunchSnapshot.Save(shown);
 						vm.OnAppBackgrounded();

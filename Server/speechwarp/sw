@@ -7,6 +7,7 @@
 #   sw files [device]                  uploaded files
 #   sw get <key> [out]                 download an uploaded file
 #   sw cmd <device|*> <command>        queue a command: ping, upload-files, list-files, diagnostics (iOS)
+#   sw run <device> <command>          queue a command and wait for the answer (e.g. sw run ios-8f6fb2aa phone-tests)
 #   sw commands                        recent commands and their results
 #   sw install-link                    the page that installs the newest build on a phone (keep it private)
 #   sw cmd <device|*> update           offer a newer build; force-update installs the newest now
@@ -36,6 +37,18 @@ for f in json.load(sys.stdin):
   get) curl -sf "${auth[@]}" "$BASE/admin/files/$2" -o "${3:-$(basename "$2")}"; echo "saved ${3:-$(basename "$2")}" ;;
   cmd) curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}"; echo ;;
   install-link) curl -sf "${auth[@]}" "$BASE/admin/install-link" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])' ;;
+  run) # queue a command and wait for the phone's answer (debug mode on and the app open: a few seconds)
+    id=$(curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    echo "queued $id, waiting for $2 ..." >&2
+    for _ in $(seq 1 ${WAIT:-120}); do
+      result=$(curl -sf "${auth[@]}" "$BASE/admin/commands" | python3 -c "
+import json,sys
+for c in json.load(sys.stdin):
+    if c['id'] == $id and c['done']: print(c['result'] or '(no answer)'); break")
+      [ -n "$result" ] && { echo "$result"; exit 0; }
+      sleep 5
+    done
+    echo "no answer yet: is the app open with debug mode on? (sw commands shows it later)" >&2; exit 1 ;;
   commands) curl -sf "${auth[@]}" "$BASE/admin/commands" | python3 -m json.tool ;;
   *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

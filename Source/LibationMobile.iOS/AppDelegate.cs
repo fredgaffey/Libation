@@ -53,6 +53,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		Transcriber.Platform = new AppleTranscriber();
 		Transcriber.Work = new AppleTranscriptionWork();
 		AudioBackend.Route = AppleAudioRoute.Describe;
+		AudioEncoder.Platform = new AppleAudioEncoder();
 		// Created at launch, so a download that finished while the app was closed is delivered.
 		FileTransfer.Platform = new AppleFileTransfer();
 		MobileData.Platform = new AppleNetworkState();

@@ -193,6 +193,22 @@
 						</Grid>
 					</StackPanel>
 				</Border>
+				<!-- Debug mode: the phone tests, and settings still being tried. -->
+				<Border Background="{StaticResource Slate}" CornerRadius="10" Padding="14,12" Margin="0,14,0,0">
+					<StackPanel Spacing="8">
+						<Grid ColumnDefinitions="*,Auto">
+							<StackPanel VerticalAlignment="Center">
+								<TextBlock Text="Debug mode" FontSize="16" />
+								<TextBlock Classes="muted" Text="Phone tests and settings still being tried" FontSize="12" TextWrapping="Wrap" />
+							</StackPanel>
+							<ToggleSwitch Grid.Column="1" IsChecked="{Binding DebugMode}" OnContent="" OffContent="" Margin="12,0,0,0" />
+						</Grid>
+						<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" IsVisible="{Binding DebugMode}"
+							Command="{Binding OpenPageCommand}" CommandParameter="debug">
+							<TextBlock Text="Open Debug" Foreground="{StaticResource Lamp}" />
+						</Button>
+					</StackPanel>
+				</Border>
 				<!-- The sign-in as a file, for Libation on a computer: the same export its Accounts page makes and imports. -->
 				<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,12" Margin="0,18,0,0"
 					Click="ExportAccount_Click">
@@ -211,6 +227,36 @@
 					</StackPanel>
 				</Button>
 				</StackPanel>
+				<!-- Debug -->
+				<Panel IsVisible="{Binding IsDebugPage}">
+				<StackPanel Spacing="10" Margin="0,8,0,0"
+					DataContext="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Debug}">
+					<TextBlock Classes="section" Text="Phone tests" />
+					<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,12" Command="{Binding RunTestsCommand}">
+						<TextBlock Text="{Binding RunText}" FontSize="15" Foreground="{StaticResource Lamp}" />
+					</Button>
+					<Border Background="{StaticResource Slate}" CornerRadius="10" Padding="12">
+						<SelectableTextBlock Text="{Binding Results}" FontSize="12" TextWrapping="Wrap" FontFamily="Menlo,monospace" />
+					</Border>
+					<TextBlock Classes="section" Text="Hear each format" />
+					<TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
+						Text="The minute the tests encoded, at the speed in use. Tap again to stop." />
+					<ItemsControl ItemsSource="{Binding Samples}">
+						<ItemsControl.ItemTemplate>
+							<DataTemplate>
+								<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,2"
+									Command="{Binding $parent[ItemsControl].((vm:DebugViewModel)DataContext).PlaySampleCommand}" CommandParameter="{Binding}">
+									<TextBlock Text="{Binding}" Foreground="{StaticResource Lamp}" />
+								</Button>
+							</DataTemplate>
+						</ItemsControl.ItemTemplate>
+					</ItemsControl>
+					<TextBlock Classes="section" Text="Books listened to" />
+					<TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding ListenedText}" />
+					<Slider Minimum="16" Maximum="128" SmallChange="8" LargeChange="16" TickFrequency="8" IsSnapToTickEnabled="True"
+						Value="{Binding ListenedKbps}" />
+				</StackPanel>
+				</Panel>
 				<!-- Speed -->
 				<StackPanel IsVisible="{Binding IsSpeedPage}">
 				<TextBlock Classes="section" Text="Profiles" Margin="0,8,0,10" />

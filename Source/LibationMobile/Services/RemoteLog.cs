@@ -192,6 +192,7 @@ public static class RemoteLog
 		Add("console", $"App started ({platform}, {appVersion}, build {build})");
 		HashBinary(binaryPath);
 		_ = Task.Run(LoopAsync);
+		_ = Task.Run(QuickCommandsAsync);
 	}
 
 	/// <summary>A line of its own kind: "error", "event", "metric", "diagnostic".</summary>
@@ -224,6 +225,27 @@ public static class RemoteLog
 				await CheckUpdateAsync();
 			}
 		});
+	}
+
+	/// <summary>
+	/// Whether to look for commands every few seconds: debug mode with the app open, so the phone can be left on a
+	/// desk as a test machine, running what the server sends (sw cmd) and answering within seconds.
+	/// </summary>
+	public static Func<bool>? QuickCommands { get; set; }
+
+	/// <summary>The app is on screen: iOS stops it in the background anyway; this keeps it from trying.</summary>
+	public static volatile bool IsInForeground = true;
+
+	private static readonly TimeSpan QuickInterval = TimeSpan.FromSeconds(5);
+
+	private static async Task QuickCommandsAsync()
+	{
+		while (true)
+		{
+			await Task.Delay(QuickInterval);
+			if (IsInForeground && QuickCommands?.Invoke() == true)
+				await CheckCommandsAsync();
+		}
 	}
 
 	private static async Task LoopAsync()
@@ -357,6 +379,10 @@ public static class RemoteLog
 					return $"pong, build {CurrentBuild}, hash {BinaryHash}";
 				case "update":
 					return await CheckUpdateAsync() is { Available: true } update ? $"offered build {update.Build}" : $"no newer build than {CurrentBuild}";
+				case "phone-tests":
+					return PhoneTests.BookPath?.Invoke() is { } testBook
+						? await PhoneTests.RunAsync(testBook, _ => { }, CancellationToken.None)
+						: "no downloaded book to test with";
 				case "force-update":
 					return await InstallLatestAsync() is { } forced ? $"installing build {forced.Build} over {CurrentBuild}" : "no build published";
 				case "upload-files":

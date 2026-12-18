@@ -221,6 +221,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			await OpenBook(Details.Item);
 	}
 	public SettingsViewModel Settings { get; }
+
+	/// <summary>Settings → Debug, once debug mode is on.</summary>
+	public DebugViewModel Debug { get; }
 	public bool ShowMiniPlayer => NowPlaying is not null && IsTabPage;
 	public string AccountText => $"Audible {AudibleAccount.DisplayNameOf(settings.RegionName)}";
 
@@ -248,6 +251,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		{
 			currentSpeed = () => (float)(NowPlaying?.Speed ?? settings.Speed)
 		};
+		// The phone tests use a minute of the book that is open, else of any downloaded one.
+		string? TestBook() => Environment.GetEnvironmentVariable("LIBATION_TEST_BOOK") is { Length: > 0 } given ? given
+			: NowPlaying?.Book.Path is { } open && File.Exists(open) ? open
+			: Library?.AllDownloaded().Select(b => Library.BookPath(b.Book.Asin)).FirstOrDefault(File.Exists);
+		PhoneTests.BookPath = TestBook;
+		RemoteLog.QuickCommands = () => settings.DebugMode;
+		Debug = new DebugViewModel(settings, TestBook, () => { if (NowPlaying is { IsPlaying: true } np) np.PlayPause(); });
 		localAnnotations = new LocalAnnotations(Path.Combine(dataDirectory, "annotations.json"));
 		listeningLog = new ListeningLog(Path.Combine(dataDirectory, "listening-log.json"));
 		StartupLog.Mark("listening log");

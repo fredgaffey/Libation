@@ -16,7 +16,7 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 	/// <summary>Which group is open: "" for the front page, else "speed", "training", "playback", "sleep", "siri", "sync" or "account".</summary>
 	[ObservableProperty]
 	[NotifyPropertyChangedFor(nameof(IsRootPage), nameof(IsSpeedPage), nameof(IsTrainingPage), nameof(IsPlaybackPage), nameof(IsSiriPage),
-		nameof(IsSleepPage), nameof(IsSyncPage), nameof(IsAccountPage), nameof(PageTitle))]
+		nameof(IsSleepPage), nameof(IsSyncPage), nameof(IsAccountPage), nameof(IsDebugPage), nameof(PageTitle))]
 	private string page = "";
 
 	public bool IsRootPage => Page == "";
@@ -26,6 +26,7 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 	public bool IsSiriPage => Page == "siri";
 	public bool IsSleepPage => Page == "sleep";
 	public bool IsSyncPage => Page == "sync";
+	public bool IsDebugPage => Page == "debug";
 	public bool IsAccountPage => Page == "account";
 
 	public string PageTitle => Page switch
@@ -37,6 +38,7 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		"sleep" => "Sleep",
 		"sync" => "Sync and downloads",
 		"account" => "Account",
+		"debug" => "Debug",
 		_ => "Settings",
 	};
 
@@ -330,6 +332,21 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 			changed();
 		}
 	}
+
+	#region Debug
+
+	/// <summary>Shows Settings → Debug: the phone tests, and settings still being tried.</summary>
+	public bool DebugMode
+	{
+		get => settings.DebugMode;
+		set
+		{
+			settings.DebugMode = value;
+			OnPropertyChanged();
+		}
+	}
+
+	#endregion
 
 	#region Updates
 
