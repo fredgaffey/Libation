@@ -35,6 +35,7 @@ struct Cover: View {
 struct PlayButton: View {
     let isPlaying: Bool
     let size: CGFloat
+    @Environment(\.widgetFamily) private var family
 
     var body: some View {
         Group {
@@ -43,7 +44,12 @@ struct PlayButton: View {
             } else {
                 // A link, not an intent: iOS only runs an intent that opens the app if the app declares it too,
                 // and the .NET app cannot.
-                Link(destination: WidgetLink.play) { face }
+                if family == .systemSmall, #available(iOS 18.0, *) {
+                    // A small widget ignores links: the intent opens the app with the same play link.
+                    Button(intent: PlayIntent()) { face }
+                } else {
+                    Link(destination: WidgetLink.play) { face }
+                }
             }
         }
         .buttonStyle(.plain)

@@ -46,7 +46,6 @@ struct WidgetFrame<Content: View, Background: View>: View {
     let entry: Entry
     @ViewBuilder let content: (WidgetState) -> Content
     @ViewBuilder var background: () -> Background
-    @Environment(\.widgetFamily) private var family
 
     var body: some View {
         Group {
@@ -57,14 +56,9 @@ struct WidgetFrame<Content: View, Background: View>: View {
             }
         }
         .containerBackground(for: .widget) { background() }
-        .widgetURL(tapLink)
     }
-
-    /// A small widget ignores links inside it, so its play button would only open the app. Instead a tap anywhere
-    /// but the speed buttons plays, as the play button would.
-    private var tapLink: URL? {
-        family == .systemSmall && entry.state?.isPlaying == false ? WidgetLink.play : nil
-    }
+    // A tap anywhere but a button only opens the app: playing is for the play button alone (2026-12-18). The small
+    // widget used to play on any tap, as links inside it do nothing; its play button now runs an intent instead.
 }
 
 extension WidgetFrame where Background == LinearGradient {
