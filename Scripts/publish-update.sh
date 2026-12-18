@@ -23,12 +23,13 @@ trap 'rm -rf "$OUT"' EXIT
 
 [ -f LibationMobile/remote-log.json ] || { echo "LibationMobile/remote-log.json is missing: the app would never find updates."; exit 1; }
 
+# Uploads run in the background, so the next build starts at once; the script waits for them at the end.
 upload() { # platform file version bundle-id
-  echo "Uploading $(du -h "$2" | cut -f1) ..."
-  curl -4 -sf -X PUT "$BASE/admin/releases/$1" -H "Authorization: Bearer $KEY" \
-    -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" \
-    -H "content-type: application/octet-stream" --data-binary @"$2"
-  echo
+  echo "Uploading $1, $(du -h "$2" | cut -f1), while going on"
+  ( curl -4 -sf -X PUT "$BASE/admin/releases/$1" -H "Authorization: Bearer $KEY" \
+      -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" \
+      -H "content-type: application/octet-stream" --data-binary @"$2" >/dev/null \
+    && echo "$1 uploaded: build $BUILD is live" || echo "$1 upload FAILED" ) &
 }
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
@@ -45,8 +46,10 @@ if [[ $WHICH == both || $WHICH == android ]]; then
   echo "== Building for Android, build $BUILD (about 3 minutes)"
   dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD --no-restore \
     -p:AndroidSdkDirectory="$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME" 2>&1 | grep -E " error |Build succeeded" | sort -u
-  upload android LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.libationmobile-Signed.apk 0.1 io.github.freddygaffey.libationmobile
+  cp LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.libationmobile-Signed.apk "$OUT/libation.apk"
+  upload android "$OUT/libation.apk" 0.1 io.github.freddygaffey.libationmobile
 fi
 
+wait
 echo "Published build $BUILD. Phones offer it the next time the app opens, or within 5 minutes while it is open."
 echo "To have them look now:  Server/speechwarp/sw cmd '*' update"

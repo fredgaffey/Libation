@@ -17,7 +17,12 @@ public partial class App : Application
 	/// </summary>
 	private MainViewModel? mainViewModel;
 
-	public override void Initialize() => AvaloniaXamlLoader.Load(this);
+	public override void Initialize()
+	{
+		Services.StartupLog.Mark("avalonia");
+		AvaloniaXamlLoader.Load(this);
+		Services.StartupLog.Mark("styles");
+	}
 
 	public override void OnFrameworkInitializationCompleted()
 	{

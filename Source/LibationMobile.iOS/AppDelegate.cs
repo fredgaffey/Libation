@@ -14,6 +14,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 {
 	protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
 	{
+		StartupLog.Mark("delegate");
 		// First, so everything after is logged to speechwarp.pebnum.com too.
 		RemoteLog.Start(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
 			$"ios {AppleDiagnostics.Model()} {UIKit.UIDevice.CurrentDevice.SystemVersion}",
@@ -72,6 +73,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		if (Environment.GetEnvironmentVariable("LIBATION_INTERRUPT_TEST") is { Length: > 0 } interruptFile)
 			System.Threading.Tasks.Task.Run(() => InterruptTest(mediaSession, interruptFile));
 #endif
+		StartupLog.Mark("services");
 		return base.CustomizeAppBuilder(builder).WithInterFont();
 	}
 

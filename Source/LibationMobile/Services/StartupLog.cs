@@ -40,6 +40,16 @@ public static class StartupLog
 			steps.Add($"{step} {Elapsed()}");
 	}
 
+	/// <summary>Note that <paramref name="step"/> finished at <paramref name="utc"/>, measured before .NET was running.</summary>
+	public static void MarkAt(string step, DateTime utc)
+	{
+		var ms = (long)(utc - processStarted).TotalMilliseconds;
+		if (written || ms < 0 || ms > 600_000)
+			return;
+		lock (steps)
+			steps.Add($"{step} {ms}");
+	}
+
 	/// <summary>The window has appeared; written once the start has finished too, whichever comes first.</summary>
 	public static void Shown()
 	{
