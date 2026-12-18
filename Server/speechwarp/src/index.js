@@ -40,7 +40,7 @@ async function route(request, env) {
   if (ota && (method === "GET" || method === "HEAD")) {
     if (!sameSecret(ota[1], env.OTA_TOKEN)) return notFound();
     // What the phone's installer asks for, kept with the logs: an install that fails says nothing on the phone.
-    await env.DB.prepare("INSERT INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)")
+    await env.DB.prepare("INSERT OR IGNORE INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)")
       .bind("ota", Date.now(), Date.now(), "install", `${method} ${ota[2] ?? "page"} range=${request.headers.get("range") ?? "-"} ua=${request.headers.get("user-agent") ?? "-"}`).run();
     return otaFile(env, url, ota[2] ?? "", request);
   }
@@ -137,7 +137,7 @@ async function seen(env, device, request) {
 async function addLogs(env, device, body) {
   const lines = Array.isArray(body?.lines) ? body.lines.slice(0, MAX_LINES) : [];
   const received = Date.now();
-  const insert = env.DB.prepare("INSERT INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)");
+  const insert = env.DB.prepare("INSERT OR IGNORE INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)");
   const batch = lines
     .filter((l) => typeof l?.text === "string")
     .map((l) => insert.bind(device, Number.isFinite(l.at) ? l.at : received, received, String(l.kind ?? "console").slice(0, 20), l.text.slice(0, MAX_LINE)));
