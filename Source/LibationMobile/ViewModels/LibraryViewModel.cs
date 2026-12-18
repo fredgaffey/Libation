@@ -341,6 +341,8 @@ public partial class LibraryViewModel : ObservableObject
 	{
 		if (IsSyncing)
 			return;
+		// Refreshing also looks for a newer build of the app, and for anything asked of this phone.
+		RemoteLog.Nudge(checkCommands: true);
 		IsSyncing = true;
 		Message = null;
 		try

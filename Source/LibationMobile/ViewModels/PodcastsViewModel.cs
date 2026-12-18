@@ -254,6 +254,7 @@ public partial class PodcastsViewModel : ObservableObject
 	[RelayCommand]
 	private async Task RefreshAllAsync()
 	{
+		RemoteLog.Nudge(checkCommands: true);
 		IsBusy = true;
 		Message = null;
 		var added = 0;
