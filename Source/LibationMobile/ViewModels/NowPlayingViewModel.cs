@@ -315,6 +315,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 	[RelayCommand]
 	public void PlayPause()
 	{
+		playAttempt++;
 		if (player.IsPlaying)
 		{
 			player.Pause();
@@ -333,12 +334,43 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 			}
 			catch (InvalidOperationException ex)
 			{
-				// Another app or a call has the audio. Say so rather than crash; pressing play again retries.
-				ShowStatus(ex.Message);
-				Problem?.Invoke($"{Title}: {ex.Explain()}");
+				// iOS can refuse the audio for a moment, as just after a call or when woken from a long pause by a
+				// headphone press: keep trying for a few seconds before saying so.
+				ShowStatus("Getting the audio back…");
+				_ = RetryPlayAsync(ex);
 			}
 		}
 		Update();
+	}
+
+	/// <summary>Counts presses, so a retry still going gives way to a pause or another play.</summary>
+	private int playAttempt;
+
+	private async Task RetryPlayAsync(InvalidOperationException first)
+	{
+		var attempt = ++playAttempt;
+		var last = first;
+		for (var i = 1; i <= 8; i++)
+		{
+			await Task.Delay(TimeSpan.FromMilliseconds(600));
+			if (attempt != playAttempt || player.IsPlaying)
+				return;
+			try
+			{
+				player.Play();
+				Console.WriteLine($"Audio back after {i} retries");
+				ShowStatus("");
+				Update();
+				return;
+			}
+			catch (InvalidOperationException ex)
+			{
+				last = ex;
+			}
+		}
+		// Another app or a call has the audio. Say so rather than crash; pressing play again retries.
+		ShowStatus(last.Message);
+		Problem?.Invoke($"{Title}: {last.Explain()}");
 	}
 
 	[RelayCommand]

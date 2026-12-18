@@ -13,8 +13,9 @@ namespace LibationMobile.iOS;
 /// </summary>
 public sealed class AppleAudioOutput : IAudioOutput
 {
-	private readonly AVAudioEngine engine = new();
-	private readonly AVAudioSourceNode sourceNode;
+	/// <summary>Made again when iOS leaves it unusable: after its media services restart, or a refused start (-50).</summary>
+	private AVAudioEngine engine = new();
+	private AVAudioSourceNode sourceNode;
 	/// <summary>Decoding and speed change run ahead on their own thread; the real-time callback only copies.</summary>
 	private readonly BufferedRender buffer;
 	/// <summary>
@@ -26,7 +27,8 @@ public sealed class AppleAudioOutput : IAudioOutput
 	private static readonly TimeSpan BufferAhead = TimeSpan.FromSeconds(2);
 	private readonly int channels;
 	private readonly AVAudioFormat format;
-	private readonly NSObject configurationObserver;
+	private NSObject configurationObserver;
+	private readonly NSObject resetObserver;
 	private readonly NSObject routeObserver;
 	/// <summary>Whether playback should be running, so the engine can be restarted when iOS stops it.</summary>
 	private volatile bool wantRunning;
@@ -64,13 +66,21 @@ public sealed class AppleAudioOutput : IAudioOutput
 
 		format = new AVAudioFormat(sampleRate, (uint)channels);
 		sourceNode = new AVAudioSourceNode(format, Render);
-		engine.AttachNode(sourceNode);
-		engine.Connect(sourceNode, engine.MainMixerNode, format);
-		engine.Prepare();
+		configurationObserver = BuildEngine();
 
-		// iOS stops the engine when the audio route changes: headphones, Bluetooth or a car connecting or going
-		// away. Without restarting it, the lock screen's play button does nothing until the app is opened.
-		configurationObserver = NSNotificationCenter.DefaultCenter.AddObserver(AVAudioEngine.ConfigurationChangeNotification, _ => OnConfigurationChanged(), engine);
+		// iOS's audio server restarted ("Server was dead"): every engine made before is dead with it, and starting
+		// one fails with -50 until the app is closed. Make a new one, and carry on if the book was playing.
+		resetObserver = AVAudioSession.Notifications.ObserveMediaServicesWereReset((_, _) =>
+		{
+			Console.WriteLine("Audio services were reset: making the audio engine again");
+			UsePlaybackSession();
+			RebuildEngine();
+			if (wantRunning)
+			{
+				try { StartEngine(); }
+				catch (InvalidOperationException ex) { wantRunning = false; Console.WriteLine($"Audio could not restart after the reset: {ex.Message}"); }
+			}
+		});
 
 		// AirPods or headphones going away: stop here and now, so the restart above cannot play the book out of
 		// the speaker before the player hears about it and pauses.
@@ -100,6 +110,37 @@ public sealed class AppleAudioOutput : IAudioOutput
 			session.SetCategory(AVAudioSessionCategory.Playback, AVAudioSessionCategoryOptions.AllowAirPlay | AVAudioSessionCategoryOptions.AllowBluetoothA2DP);
 			session.SetMode(AVAudioSessionMode.SpokenAudio, out _);
 		}
+	}
+
+	/// <summary>Attach the source to the engine and get it ready. Returns the watch on its configuration.</summary>
+	private NSObject BuildEngine()
+	{
+		engine.AttachNode(sourceNode);
+		engine.Connect(sourceNode, engine.MainMixerNode, format);
+		engine.Prepare();
+		// iOS stops the engine when the audio route changes: headphones, Bluetooth or a car connecting or going
+		// away. Without restarting it, the lock screen's play button does nothing until the app is opened.
+		return NSNotificationCenter.DefaultCenter.AddObserver(AVAudioEngine.ConfigurationChangeNotification, _ => OnConfigurationChanged(), engine);
+	}
+
+	/// <summary>A new engine and source node in place of ones iOS has left unusable. The queued sound is kept.</summary>
+	private void RebuildEngine()
+	{
+		NSNotificationCenter.DefaultCenter.RemoveObserver(configurationObserver);
+		try
+		{
+			engine.Stop();
+			engine.DetachNode(sourceNode);
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"Old audio engine would not stop: {ex.Message}");
+		}
+		sourceNode.Dispose();
+		engine.Dispose();
+		engine = new AVAudioEngine();
+		sourceNode = new AVAudioSourceNode(format, Render);
+		configurationObserver = BuildEngine();
 	}
 
 	private void OnConfigurationChanged()
@@ -158,7 +199,28 @@ public sealed class AppleAudioOutput : IAudioOutput
 		}
 	}
 
+	/// <summary>
+	/// Start, and if iOS refuses, set the audio up again from scratch and try once more. After a long pause in the
+	/// background, pressing play on headphones met "Session activation failed", then -50 on every press until the app
+	/// was closed (2026-12): the session's category had been lost and the engine left unusable.
+	/// </summary>
 	private void StartEngine()
+	{
+		try
+		{
+			TryStartEngine();
+		}
+		catch (InvalidOperationException first)
+		{
+			Console.WriteLine($"{first.Message}: setting the audio up again");
+			UsePlaybackSession();
+			RebuildEngine();
+			TryStartEngine();
+			Console.WriteLine("Audio started after setting it up again");
+		}
+	}
+
+	private void TryStartEngine()
 	{
 		// Taken back each time: a call, Siri or another app may have had the audio since.
 		if (!AVAudioSession.SharedInstance().SetActive(true, out var sessionError))
@@ -182,6 +244,7 @@ public sealed class AppleAudioOutput : IAudioOutput
 		if (current == this)
 			current = null;
 		NSNotificationCenter.DefaultCenter.RemoveObserver(configurationObserver);
+		resetObserver.Dispose();
 		routeObserver.Dispose();
 		engine.Stop();
 		engine.DetachNode(sourceNode);
