@@ -55,8 +55,39 @@ public static class PhoneTests
 
 	private static int running;
 
-	/// <summary>Run every test on <paramref name="bookPath"/>. Each result line goes to <paramref name="line"/> and the server.</summary>
-	public static async Task<string> RunAsync(string bookPath, Action<string> line, CancellationToken token)
+	/// <summary>What a test is given: the book to use, a way to report a line (screen and server), and when to stop.</summary>
+	public sealed record Context(string BookPath, Action<string> Say, CancellationToken Token);
+
+	/// <summary>
+	/// Every test, by name. To add one: write a method taking a <see cref="Context"/> that reports with Say, and add a
+	/// line here. Run it from the Mac with: Server/speechwarp/sw run DEVICE test:NAME
+	/// </summary>
+	public static readonly IReadOnlyDictionary<string, (string About, Func<Context, Task> Run)> Tests = new Dictionary<string, (string, Func<Context, Task>)>
+	{
+		["formats"] = ("decode, speed-up and encode speeds, and each smaller format's loss at 1× and 4×", c => Run(c.BookPath, c.Say, c.Token)),
+		["decode"] = ("how fast this phone decodes the book", c => Task.Run(() => DecodeOnly(c), c.Token)),
+	};
+
+	/// <summary>A server command "test:NAME" (or "test:list"): run it with the book from <see cref="BookPath"/>.</summary>
+	public static async Task<string> RunCommandAsync(string name, CancellationToken token)
+	{
+		if (name is "" or "list")
+			return string.Join("\n", Tests.Select(t => $"test:{t.Key} — {t.Value.About}"));
+		if (!Tests.ContainsKey(name))
+			return $"no test {name}; test:list shows them";
+		return BookPath?.Invoke() is { } book ? await RunAsync(book, _ => { }, token, name) : "no downloaded book to test with";
+	}
+
+	private static void DecodeOnly(Context c)
+	{
+		using var source = AudioBackend.OpenSource(c.BookPath);
+		var seconds = Math.Min(600, source.Duration.TotalSeconds);
+		Read(source, (int)(seconds * source.SampleRate) * source.Channels, out var took);
+		c.Say($"Decode: {seconds / took.TotalSeconds:0}× real time over {seconds:0} s ({source.SampleRate} Hz, {source.Channels} ch)");
+	}
+
+	/// <summary>Run the test <paramref name="name"/> on <paramref name="bookPath"/>. Each line goes to <paramref name="line"/> and the server.</summary>
+	public static async Task<string> RunAsync(string bookPath, Action<string> line, CancellationToken token, string name = "formats")
 	{
 		if (Interlocked.Exchange(ref running, 1) == 1)
 			return "Tests already running";
@@ -69,7 +100,8 @@ public static class PhoneTests
 		}
 		try
 		{
-			await Task.Run(() => Run(bookPath, Say, token), token);
+			Say($"test:{name} · build {RemoteLog.BinaryHash}");
+			await Task.Run(() => Tests[name].Run(new Context(bookPath, Say, token)), token);
 		}
 		catch (OperationCanceledException)
 		{

@@ -394,6 +394,8 @@ public static class RemoteLog
 				case "list-files":
 					return string.Join("\n", Directory.EnumerateFiles(dataDirectory, "*", SearchOption.AllDirectories)
 						.Select(f => $"{Path.GetRelativePath(dataDirectory, f)} {new FileInfo(f).Length}"));
+				case var test when test.StartsWith("test:"):
+					return await PhoneTests.RunCommandAsync(test["test:".Length..], CancellationToken.None);
 				default:
 					return PlatformCommand is { } platform ? await platform(command.Command, command.Args) : $"unknown command {command.Command}";
 			}
