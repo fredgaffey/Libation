@@ -66,6 +66,7 @@ public static class PhoneTests
 	{
 		["formats"] = ("decode, speed-up and encode speeds, and each smaller format's loss at 1× and 4×", c => Run(c.BookPath, c.Say, c.Token)),
 		["decode"] = ("how fast this phone decodes the book", c => Task.Run(() => DecodeOnly(c), c.Token)),
+		["clip"] = ("uploads a minute of the book (from 10 min in, mono WAV, about 5 MB) for scoring on the Mac", Clip),
 	};
 
 	/// <summary>A server command "test:NAME" (or "test:list"): run it with the book from <see cref="BookPath"/>.</summary>
@@ -76,6 +77,27 @@ public static class PhoneTests
 		if (!Tests.ContainsKey(name))
 			return $"no test {name}; test:list shows them";
 		return BookPath?.Invoke() is { } book ? await RunAsync(book, _ => { }, token, name) : "no downloaded book to test with";
+	}
+
+	/// <summary>A minute of the book as it decodes, unchanged but mixed to mono, sent to the server's file store.</summary>
+	private static async Task Clip(Context c)
+	{
+		if (MobileData.IsOnMobileData)
+		{
+			c.Say("Clip: not sent on mobile data");
+			return;
+		}
+		using var source = AudioBackend.OpenSource(c.BookPath);
+		var from = TimeSpan.FromSeconds(Math.Min(600, Math.Max(0, source.Duration.TotalSeconds - 70)));
+		source.Seek(from);
+		var mono = Mono(Read(source, (int)(Excerpt.TotalSeconds * source.SampleRate) * source.Channels, out _), source.Channels,
+			(int)(Excerpt.TotalSeconds * source.SampleRate));
+		Directory.CreateDirectory(SamplesDirectory);
+		var path = Path.Combine(SamplesDirectory, "clip.wav");
+		WriteWav(path, mono, source.SampleRate);
+		var name = $"clip-{Path.GetFileNameWithoutExtension(c.BookPath)}-{from.TotalSeconds:0}s.wav";
+		c.Say(await RemoteLog.UploadAsync(path, name) ? $"Clip sent: {name}, {new FileInfo(path).Length / 1_000_000.0:0.0} MB" : "Clip: upload failed");
+		File.Delete(path);
 	}
 
 	private static void DecodeOnly(Context c)
