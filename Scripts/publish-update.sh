@@ -34,6 +34,8 @@ upload() { # platform file version bundle-id
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
   echo "== Building for iPhone, build $BUILD (about 10 minutes)"
+  # The extensions get this build's number too, which iOS checks against the app's (about 10 seconds).
+  LIBATION_TEAM=8MRYU2W3TU LIBATION_BUILD=$BUILD LIBATION_DEVICE_ONLY=1 LibationMobile.iOS/Widget/build-widget.sh 2>&1 | grep -E "error:" | grep -v "exit code 0"
   dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
     | grep -E " error |Build succeeded" | sort -u
   APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app

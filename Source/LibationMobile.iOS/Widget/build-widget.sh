@@ -13,13 +13,17 @@ xcodegen generate --quiet
 # Debug, not Release: on the phone, a Release build of the widget drew its buttons but iOS never ran their
 # actions, while the same code built for Debug works (found 2026-10-04 on iOS 26.6; the binaries differ only in
 # how Swift optimised them).
+# The extensions carry the app's build number (LIBATION_BUILD, from the publish scripts): iOS can refuse to install an
+# app whose extensions' CFBundleVersion differs from its own. LIBATION_DEVICE_ONLY=1 skips the simulator builds.
+VERSION=(CURRENT_PROJECT_VERSION="${LIBATION_BUILD:-1}")
 for target in LibationWidgetExtension LibationIntentsExtension LibationShareExtension LibationWidgetBridge; do
 	xcodebuild -quiet -project LibationWidget.xcodeproj -scheme "$target" -configuration Debug \
 		-destination 'generic/platform=iOS' -derivedDataPath build -allowProvisioningUpdates \
-		DEVELOPMENT_TEAM="$LIBATION_TEAM" build
+		DEVELOPMENT_TEAM="$LIBATION_TEAM" "${VERSION[@]}" build
+	[[ -n ${LIBATION_DEVICE_ONLY:-} ]] && continue
 	xcodebuild -quiet -project LibationWidget.xcodeproj -scheme "$target" -configuration Debug \
 		-destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-		CODE_SIGNING_ALLOWED=NO build
+		CODE_SIGNING_ALLOWED=NO "${VERSION[@]}" build
 done
 
 # The app's build signs the widget again, along with everything else in the app; it needs the entitlements
