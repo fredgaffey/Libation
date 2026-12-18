@@ -371,6 +371,12 @@ public static class RemoteLog
 	/// <summary>Things the server can ask for. Each answers in a line, which the server keeps with the command.</summary>
 	public static Func<string, JsonElement?, Task<string>>? PlatformCommand { get; set; }
 
+	/// <summary>
+	/// Commands the app's own features add, sent as "name:argument" (e.g. "subscribe:FEED-URL"), so what the
+	/// argument holds (a private feed address) stays on the server and out of the code.
+	/// </summary>
+	public static Dictionary<string, Func<string, Task<string>>> AppCommands { get; } = new();
+
 	private static async Task<string> RunAsync(RemoteLogCommand command)
 	{
 		Add("console", $"Remote command {command.Id}: {command.Command}");
@@ -399,6 +405,8 @@ public static class RemoteLog
 						.Select(f => $"{Path.GetRelativePath(dataDirectory, f)} {new FileInfo(f).Length}"));
 				case var test when test.StartsWith("test:"):
 					return await PhoneTests.RunCommandAsync(test["test:".Length..], CancellationToken.None);
+				case var named when named.IndexOf(':') is > 0 and var colon && AppCommands.TryGetValue(named[..colon], out var appCommand):
+					return await appCommand(named[(colon + 1)..]);
 				default:
 					return PlatformCommand is { } platform ? await platform(command.Command, command.Args) : $"unknown command {command.Command}";
 			}

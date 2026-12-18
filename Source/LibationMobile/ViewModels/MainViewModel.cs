@@ -260,6 +260,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			.Select(b => (b.Book.Asin, b.Title, Library.BookPath(b.Book.Asin), b.Book.Length))
 			.Where(b => File.Exists(b.Item3)).ToList() ?? [];
 		RemoteLog.QuickCommands = () => settings.DebugMode;
+		RemoteLog.AppCommands["subscribe"] = url => Podcasts.SubscribeByUrlAsync(url);
 		BookServer.Books = () => Library?.AllDownloaded()
 			.Select(b => (b.Book.Asin, b.Title, (string?)b.Author, b.Book.Length, Library.BookPath(b.Book.Asin)))
 			.Where(b => File.Exists(b.Item5))
@@ -331,6 +332,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	public async Task InitializeAsync()
 	{
 		SyncBookServer(foreground: true);
+		_ = Podcasts.RefreshQuietlyAsync();
 		if (File.Exists(accountDrop))
 		{
 			try
@@ -819,6 +821,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	public void OnAppResumed()
 	{
 		SyncBookServer(foreground: true);
+		_ = Podcasts.RefreshQuietlyAsync();
 		NowPlayingViewModel.SetInBackground(false);
 		if (!account.IsSignedIn)
 			return;

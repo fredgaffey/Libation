@@ -215,6 +215,41 @@ public partial class PodcastsViewModel : ObservableObject
 	private void RefreshSubscriptions()
 		=> Subscriptions = library.Shows.Select(s => new ShowItemViewModel(s, true, library)).ToList();
 
+	private DateTime lastQuietRefresh;
+
+	/// <summary>
+	/// Fetch every followed feed when the app opens or comes back, at most every half hour, so new episodes (a feed
+	/// that unlocks one a day) are there without tapping refresh. Failures are left for the refresh button to report.
+	/// </summary>
+	public async Task RefreshQuietlyAsync()
+	{
+		if (DateTime.UtcNow - lastQuietRefresh < TimeSpan.FromMinutes(30) || library.Shows.Count == 0)
+			return;
+		lastQuietRefresh = DateTime.UtcNow;
+		var added = 0;
+		foreach (var show in library.Shows)
+		{
+			try { added += await Task.Run(() => library.RefreshAsync(show.Id)); }
+			catch (Exception) { }
+		}
+		if (added == 0)
+			return;
+		await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+		{
+			RefreshSubscriptions();
+			if (OpenShow is { } open)
+				ShowEpisodes(open);
+		});
+	}
+
+	/// <summary>Follow the podcast at a feed address (the remote "subscribe:URL" command). Returns what was added.</summary>
+	public async Task<string> SubscribeByUrlAsync(string feedUrl)
+	{
+		var show = await Task.Run(() => library.SubscribeAsync(PodcastLibrary.FromFeedUrl(feedUrl.Trim())));
+		await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(RefreshSubscriptions);
+		return $"following {show.Title}: {library.Episodes(show.Id).Count} episodes";
+	}
+
 	[RelayCommand]
 	private async Task ToggleSubscriptionAsync(ShowItemViewModel show)
 	{
