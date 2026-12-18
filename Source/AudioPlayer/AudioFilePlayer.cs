@@ -197,6 +197,10 @@ public sealed class AudioFilePlayer : IDisposable
 			lock (pendingLocker)
 				pendingSeek = position;
 			Interlocked.Exchange(ref lastPositionTicks, position.Ticks);
+			// What is queued is from the old place: drop it now, not when decoding next runs, which with 2 s queued
+			// on iOS let a book opened where it was left play its first second from the start (2026-12-18). The
+			// chunk being decoded now is dropped too, and the next one starts at the new place.
+			output.Discard();
 		}
 	}
 
