@@ -42,6 +42,13 @@ if [[ $WHICH == both || $WHICH == ios ]]; then
   dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
     | grep -E " error |Build succeeded" | sort -u
   APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app
+  # iOS refuses the whole app if any part's signature is broken, and says nothing: check every part first.
+  bad=0
+  for part in "$APP" "$APP"/PlugIns/*.appex "$APP"/Extensions/*.appex "$APP"/Frameworks/*.framework; do
+    [ -e "$part" ] || continue
+    codesign --verify --strict "$part" 2>/dev/null || { echo "BROKEN SIGNATURE: ${part#$APP/}"; bad=1; }
+  done
+  [[ $bad == 0 ]] || { echo "Not uploading: iOS would refuse this build."; exit 1; }
   mkdir -p "$OUT/Payload" && cp -R "$APP" "$OUT/Payload/"
   (cd "$OUT" && zip -qry libation.ipa Payload)
   upload ios "$OUT/libation.ipa" "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")" \

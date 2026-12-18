@@ -15,7 +15,9 @@ xcodegen generate --quiet
 # how Swift optimised them).
 # The extensions carry the app's build number (LIBATION_BUILD, from the publish scripts): iOS can refuse to install an
 # app whose extensions' CFBundleVersion differs from its own. LIBATION_DEVICE_ONLY=1 skips the simulator builds.
-VERSION=(CURRENT_PROJECT_VERSION="${LIBATION_BUILD:-1}")
+# No debug dylib beside each extension's binary: the app's build signs such dylibs again without the extension around
+# them, which broke the Siri extension's seal and made iOS refuse to install the app (2026-12-18).
+VERSION=(CURRENT_PROJECT_VERSION="${LIBATION_BUILD:-1}" ENABLE_DEBUG_DYLIB=NO)
 for target in LibationWidgetExtension LibationIntentsExtension LibationShareExtension LibationWidgetBridge; do
 	xcodebuild -quiet -project LibationWidget.xcodeproj -scheme "$target" -configuration Debug \
 		-destination 'generic/platform=iOS' -derivedDataPath build -allowProvisioningUpdates \
