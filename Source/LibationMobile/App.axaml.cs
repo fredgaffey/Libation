@@ -16,6 +16,8 @@ public partial class App : Application
 	/// must carry on across that.
 	/// </summary>
 	private MainViewModel? mainViewModel;
+	/// <summary>The screen last made, pictured as the app goes to the background.</summary>
+	private MainView? mainView;
 
 	public override void Initialize()
 	{
@@ -45,7 +47,22 @@ public partial class App : Application
 		if (ApplicationLifetime is IActivityApplicationLifetime activityLifetime)
 			activityLifetime.MainViewFactory = CreateMainView;
 		else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
-			singleView.MainView = CreateMainView();
+		{
+			// iOS: the screen as it was left, at once, while the real one is built behind it. Swapped after the
+			// picture's first frame has been drawn, so it is seen; the real screen's first frame follows.
+			if (LaunchSnapshot.Load() is { } picture)
+			{
+				singleView.MainView = picture;
+				picture.Loaded += (_, _) =>
+				{
+					Services.StartupLog.Mark("picture");
+					Avalonia.Controls.TopLevel.GetTopLevel(picture)?.RequestAnimationFrame(_ =>
+						Avalonia.Threading.Dispatcher.UIThread.Post(() => singleView.MainView = CreateMainView()));
+				};
+			}
+			else
+				singleView.MainView = CreateMainView();
+		}
 
 		base.OnFrameworkInitializationCompleted();
 	}
@@ -73,6 +90,8 @@ public partial class App : Application
 				{
 					if (e.Kind == ActivationKind.Background)
 					{
+						if (OperatingSystem.IsIOS() && mainView is { } shown)
+							LaunchSnapshot.Save(shown);
 						vm.OnAppBackgrounded();
 						Services.RemoteLog.Nudge(checkCommands: false);
 					}
@@ -80,6 +99,7 @@ public partial class App : Application
 			}
 		}
 		var view = new MainView { DataContext = mainViewModel };
+		mainView = view;
 		view.Loaded += (_, _) => Services.StartupLog.Shown();
 		return view;
 	}

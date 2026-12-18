@@ -72,6 +72,7 @@ public static class RemoteLog
 	{
 		if (!CanUpdate)
 			return null;
+		await UpdateGate.WaitAsync();
 		try
 		{
 			var json = await Http.GetStringAsync($"{config!.Url}/api/v1/update?platform={platformName}&build={(latest ? 0 : CurrentBuild)}");
@@ -87,17 +88,33 @@ public static class RemoteLog
 		{
 			return null;
 		}
+		finally
+		{
+			UpdateGate.Release();
+		}
+	}
+
+	private static readonly SemaphoreSlim UpdateGate = new(1, 1);
+	private static DateTime lastInstallPrompt;
+
+	/// <summary>Open the installer, but not again within half a minute: iOS stacks a prompt for every request.</summary>
+	public static async Task<bool> PromptInstallAsync(UpdateInfo info)
+	{
+		if (Installer is not { } install || DateTime.UtcNow - lastInstallPrompt < TimeSpan.FromSeconds(30))
+			return false;
+		lastInstallPrompt = DateTime.UtcNow;
+		await install(info);
+		return true;
 	}
 
 	/// <summary>Install the newest published build now, newer or not. iOS and Android each still ask before installing.</summary>
 	/// <returns>The build being installed, or null if there is none to install.</returns>
 	public static async Task<UpdateInfo?> InstallLatestAsync()
 	{
-		if (await CheckUpdateAsync(latest: true) is not { Available: true, InstallUrl: not null } info || Installer is not { } install)
+		if (await CheckUpdateAsync(latest: true) is not { Available: true, InstallUrl: not null } info)
 			return null;
 		Add("console", $"Installing build {info.Build} ({info.Version}), this is {CurrentBuild}");
-		await install(info);
-		return info;
+		return await PromptInstallAsync(info) ? info : null;
 	}
 
 	/// <summary>A file from the server, with this device's key: the Android update.</summary>
@@ -260,9 +277,13 @@ public static class RemoteLog
 
 	#region Commands
 
+	/// <summary>One look for commands at a time: opening the app, refreshing and the timer can all ask at once, and
+	/// each ran every command, so an update offered its install prompt over and over (2026-12-18).</summary>
+	private static readonly SemaphoreSlim CommandGate = new(1, 1);
+
 	private static async Task CheckCommandsAsync()
 	{
-		if (config is null)
+		if (config is null || !await CommandGate.WaitAsync(0))
 			return;
 		lastCommandCheck = DateTime.UtcNow;
 		try
@@ -277,6 +298,10 @@ public static class RemoteLog
 		}
 		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException)
 		{
+		}
+		finally
+		{
+			CommandGate.Release();
 		}
 	}
 

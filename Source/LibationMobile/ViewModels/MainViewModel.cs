@@ -684,13 +684,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[RelayCommand]
 	private async Task InstallUpdate()
 	{
-		if (update is not { } info || RemoteLog.Installer is not { } install)
+		if (update is not { } info || RemoteLog.Installer is null)
 			return;
 		var offered = UpdateText;
 		UpdateText = "Getting the update…";
 		try
 		{
-			await install(info);
+			await RemoteLog.PromptInstallAsync(info);
 			UpdateText = offered;
 		}
 		catch (Exception ex)
