@@ -37,6 +37,9 @@ public static class RemoteLog
 	private static readonly Lock Locker = new();
 	private static readonly List<Line> Queue = [];
 	private static Config? config;
+
+	/// <summary>This build's device key, which the Mac also has: what the book server asks for.</summary>
+	public static string? DeviceKey => config?.DeviceKey;
 	private static string dataDirectory = "";
 	private static string pendingPath = "";
 	private static string deviceId = "";

@@ -92,6 +92,13 @@ public partial class DebugViewModel(MobileSettings settings, Func<string?> bookP
 		PlayingSample = null;
 	}
 
+	/// <summary>Where a computer can fetch the downloaded books from, while debug mode is on and the app is open.</summary>
+	public string ServerText => BookServer.IsRunning
+		? $"Serving books at {string.Join(", ", BookServer.Addresses)} (/books lists them; needs the device key)"
+		: "Book server off";
+
+	public void Refresh() => OnPropertyChanged(nameof(ServerText));
+
 	/// <summary>Quality kept for books listened to, in kbps, mono HE-AAC below 48 and AAC from 48 up.</summary>
 	public int ListenedKbps
 	{

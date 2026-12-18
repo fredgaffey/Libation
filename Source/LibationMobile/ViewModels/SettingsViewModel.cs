@@ -343,6 +343,7 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		{
 			settings.DebugMode = value;
 			OnPropertyChanged();
+			changed();
 		}
 	}
 

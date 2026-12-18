@@ -247,7 +247,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		Experiments = new Experiments(dataDirectory);
 		Events = new ListeningEvents(dataDirectory);
 		StartupLog.Mark("experiments");
-		Settings = new SettingsViewModel(settings, () => NowPlaying?.SettingsChanged(), speed => { if (NowPlaying is { } np) np.Speed = speed; })
+		Settings = new SettingsViewModel(settings, () => { NowPlaying?.SettingsChanged(); SyncBookServer(foreground: true); }, speed => { if (NowPlaying is { } np) np.Speed = speed; })
 		{
 			currentSpeed = () => (float)(NowPlaying?.Speed ?? settings.Speed)
 		};
@@ -260,6 +260,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			.Select(b => (b.Book.Asin, b.Title, Library.BookPath(b.Book.Asin), b.Book.Length))
 			.Where(b => File.Exists(b.Item3)).ToList() ?? [];
 		RemoteLog.QuickCommands = () => settings.DebugMode;
+		BookServer.Books = () => Library?.AllDownloaded()
+			.Select(b => (b.Book.Asin, b.Title, (string?)b.Author, b.Book.Length, Library.BookPath(b.Book.Asin)))
+			.Where(b => File.Exists(b.Item5))
+			// A book given by path for tests (simulator runs), as for the phone tests.
+			.Concat(Environment.GetEnvironmentVariable("LIBATION_TEST_BOOK") is { Length: > 0 } test && File.Exists(test)
+				? [("TEST", "Test book", (string?)null, TimeSpan.Zero, test)] : [])
+			.ToList() ?? [];
 		Debug = new DebugViewModel(settings, TestBook, () => { if (NowPlaying is { IsPlaying: true } np) np.PlayPause(); });
 		localAnnotations = new LocalAnnotations(Path.Combine(dataDirectory, "annotations.json"));
 		listeningLog = new ListeningLog(Path.Combine(dataDirectory, "listening-log.json"));
@@ -323,6 +330,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 
 	public async Task InitializeAsync()
 	{
+		SyncBookServer(foreground: true);
 		if (File.Exists(accountDrop))
 		{
 			try
@@ -798,8 +806,19 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	}
 
 	/// <summary>The app came back to the front: pick up anything that changed on other devices.</summary>
+	/// <summary>The book server runs in debug mode while the app is open (iOS stops it in the background anyway).</summary>
+	private void SyncBookServer(bool foreground)
+	{
+		if (foreground && settings.DebugMode && RemoteLog.DeviceKey is { } key)
+			BookServer.Start(key);
+		else
+			BookServer.Stop();
+		Debug?.Refresh();
+	}
+
 	public void OnAppResumed()
 	{
+		SyncBookServer(foreground: true);
 		NowPlayingViewModel.SetInBackground(false);
 		if (!account.IsSignedIn)
 			return;
@@ -810,6 +829,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>The app is leaving the front: save and report where the listener is.</summary>
 	public void OnAppBackgrounded()
 	{
+		SyncBookServer(foreground: false);
 		NowPlayingViewModel.SetInBackground(true);
 		NowPlaying?.OnAppBackgrounded();
 	}

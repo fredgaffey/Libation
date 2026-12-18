@@ -238,6 +238,8 @@
 					<Border Background="{StaticResource Slate}" CornerRadius="10" Padding="12">
 						<SelectableTextBlock Text="{Binding Results}" FontSize="12" TextWrapping="Wrap" FontFamily="Menlo,monospace" />
 					</Border>
+					<TextBlock Classes="section" Text="Book server" />
+					<SelectableTextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding ServerText}" />
 					<TextBlock Classes="section" Text="Hear each format" />
 					<TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
 						Text="The minute the tests encoded, at the speed in use. Tap again to stop." />
