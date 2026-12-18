@@ -35,8 +35,9 @@ async function route(request, env) {
     return method === "POST" ? loginPage(true) : loginPage(false);
 
   // iOS's installer fetches the manifest and the app itself without our headers: the secret is in the path instead.
-  const ota = path.match(/^\/ota\/([A-Za-z0-9]+)\/(manifest\.plist|app\.ipa)$/);
-  if (ota && method === "GET") return sameSecret(ota[1], env.OTA_TOKEN) ? otaFile(env, url, ota[2]) : notFound();
+  // The same secret path also has a page to install the app the first time, before it can update itself.
+  const ota = path.match(/^\/ota\/([A-Za-z0-9]+)(?:\/(manifest\.plist|app\.ipa|app\.apk))?$/);
+  if (ota && method === "GET") return sameSecret(ota[1], env.OTA_TOKEN) ? otaFile(env, url, ota[2] ?? "") : notFound();
 
   if (path.startsWith("/api/v1/")) {
     const device = deviceFrom(request, env);
@@ -63,6 +64,7 @@ async function route(request, env) {
     if (method === "POST" && path === "/admin/commands") return queueCommand(env, await request.json());
     const release = path.match(/^\/admin\/releases\/(ios|android)$/);
     if (method === "PUT" && release) return putRelease(env, release[1], request);
+    if (method === "GET" && path === "/admin/install-link") return json({ url: `${url.origin}/ota/${env.OTA_TOKEN}` });
     if (method === "GET" && path === "/admin/commands")
       return json((await env.DB.prepare("SELECT * FROM commands ORDER BY id DESC LIMIT 100").all()).results);
     return json({ error: "not found" }, 404);
@@ -221,6 +223,8 @@ async function releaseFile(env, platform) {
 /** What iOS reads to install the app over the air: where the .ipa is, and what it is. */
 async function otaFile(env, url, name) {
   if (name === "app.ipa") return releaseFile(env, "ios");
+  if (name === "app.apk") return releaseFile(env, "android");
+  if (name === "") return installPage(env, url);
   const info = await latest(env, "ios");
   if (!info) return notFound();
   const escape = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -234,6 +238,21 @@ async function otaFile(env, url, name) {
 <key>title</key><string>${escape(info.title)}</string></dict>
 </dict></array></dict></plist>`;
   return new Response(plist, { headers: { "content-type": "text/xml" } });
+}
+
+/** Links to install each app's newest build: iOS through Apple's installer, Android as a download. */
+async function installPage(env, url) {
+  const [ios, android] = await Promise.all([latest(env, "ios"), latest(env, "android")]);
+  const base = `${url.origin}/ota/${env.OTA_TOKEN}`;
+  const iosLink = `itms-services://?action=download-manifest&url=${encodeURIComponent(`${base}/manifest.plist`)}`;
+  const row = (info, href, label) => info
+    ? `<p><a href="${href}">${label}</a><br><small>build ${info.build} · ${info.uploaded.slice(0, 16).replace("T", " ")} UTC</small></p>`
+    : `<p>${label}: nothing published</p>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Install</title>
+<style>body{font:17px system-ui;margin:40px 20px;max-width:420px}a{display:inline-block;padding:12px 18px;border-radius:10px;background:#222;color:#fff;text-decoration:none}small{color:#777}</style>
+${row(ios, iosLink, "Install on iPhone")}${row(android, `${base}/app.apk`, "Download for Android")}`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
 // ---- Commands

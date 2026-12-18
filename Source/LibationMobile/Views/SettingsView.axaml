@@ -177,6 +177,22 @@
 					</Button>
 					</StackPanel>
 				</Border>
+				<!-- Updates published on speechwarp.pebnum.com: this build, look now, or install the newest again. -->
+				<Border Background="{StaticResource Slate}" CornerRadius="10" Padding="14,12" Margin="0,14,0,0">
+					<StackPanel Spacing="8">
+						<TextBlock Text="Updates" FontSize="16" />
+						<TextBlock Classes="muted" Text="{Binding BuildText}" FontSize="13" />
+						<TextBlock Classes="muted" Text="{Binding UpdateStatus}" FontSize="12" TextWrapping="Wrap" />
+						<Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding CanUpdate}">
+							<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Command="{Binding CheckForUpdatesCommand}">
+								<TextBlock Text="Check for updates" Foreground="{StaticResource Lamp}" />
+							</Button>
+							<Button Grid.Column="1" Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Command="{Binding InstallLatestCommand}">
+								<TextBlock Text="Install latest now" Foreground="{StaticResource Lamp}" />
+							</Button>
+						</Grid>
+					</StackPanel>
+				</Border>
 				<!-- The sign-in as a file, for Libation on a computer: the same export its Accounts page makes and imports. -->
 				<Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,12" Margin="0,18,0,0"
 					Click="ExportAccount_Click">

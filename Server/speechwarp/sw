@@ -8,6 +8,8 @@
 #   sw get <key> [out]                 download an uploaded file
 #   sw cmd <device|*> <command>        queue a command: ping, upload-files, list-files, diagnostics (iOS)
 #   sw commands                        recent commands and their results
+#   sw install-link                    the page that installs the newest build on a phone (keep it private)
+#   sw cmd <device|*> update           offer a newer build; force-update installs the newest now
 #
 # The admin key is read from ~/.config/speechwarp/admin-key.
 set -euo pipefail
@@ -33,6 +35,7 @@ for f in json.load(sys.stdin):
     print(f"{uploaded}  {size:>10}  {key}")' ;;
   get) curl -sf "${auth[@]}" "$BASE/admin/files/$2" -o "${3:-$(basename "$2")}"; echo "saved ${3:-$(basename "$2")}" ;;
   cmd) curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}"; echo ;;
+  install-link) curl -sf "${auth[@]}" "$BASE/admin/install-link" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])' ;;
   commands) curl -sf "${auth[@]}" "$BASE/admin/commands" | python3 -m json.tool ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -33,7 +33,7 @@ upload() { # platform file version bundle-id
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
   echo "== Building for iPhone, build $BUILD (about 10 minutes)"
-  dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD 2>&1 \
+  dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
     | grep -E " error |Build succeeded" | sort -u
   APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app
   mkdir -p "$OUT/Payload" && cp -R "$APP" "$OUT/Payload/"
@@ -43,7 +43,7 @@ fi
 
 if [[ $WHICH == both || $WHICH == android ]]; then
   echo "== Building for Android, build $BUILD (about 3 minutes)"
-  dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD \
+  dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD --no-restore \
     -p:AndroidSdkDirectory="$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME" 2>&1 | grep -E " error |Build succeeded" | sort -u
   upload android LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.libationmobile-Signed.apk 0.1 io.github.freddygaffey.libationmobile
 fi

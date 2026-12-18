@@ -330,6 +330,58 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		}
 	}
 
+	#region Updates
+
+	/// <summary>This build, as "Version 0.1 · build 512345".</summary>
+	public string BuildText => RemoteLog.CurrentBuild > 0
+		? $"Version {RemoteLog.CurrentVersion} · build {RemoteLog.CurrentBuild}"
+		: $"Version {RemoteLog.CurrentVersion}";
+
+	public bool CanUpdate => RemoteLog.CanUpdate;
+
+	/// <summary>What the last look for updates found.</summary>
+	[ObservableProperty]
+	private string updateStatus = RemoteLog.CanUpdate ? "Updates come from speechwarp" : "This build cannot update itself: install it from the computer";
+
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor(nameof(CheckForUpdatesCommand), nameof(InstallLatestCommand))]
+	private bool isUpdating;
+
+	private bool CanLookForUpdates() => RemoteLog.CanUpdate && !IsUpdating;
+
+	/// <summary>Look now; a newer build is offered as the banner at the foot of the screen, as when found by itself.</summary>
+	[RelayCommand(CanExecute = nameof(CanLookForUpdates))]
+	private async Task CheckForUpdates()
+	{
+		IsUpdating = true;
+		UpdateStatus = "Looking…";
+		var info = await RemoteLog.CheckUpdateAsync();
+		UpdateStatus = info is null ? "Could not reach the update server"
+			: info is { Available: true } && info.Build > RemoteLog.CurrentBuild ? $"Build {info.Build} is ready: tap the banner below, or Install latest"
+			: "Up to date";
+		IsUpdating = false;
+	}
+
+	/// <summary>Install the newest published build now, even if it is this one: to repair it, or to go back.</summary>
+	[RelayCommand(CanExecute = nameof(CanLookForUpdates))]
+	private async Task InstallLatest()
+	{
+		IsUpdating = true;
+		UpdateStatus = "Getting the newest build…";
+		try
+		{
+			var info = await RemoteLog.InstallLatestAsync();
+			UpdateStatus = info is null ? "Nothing published, or the server could not be reached" : $"Installing build {info.Build}: confirm on the prompt";
+		}
+		catch (Exception ex)
+		{
+			UpdateStatus = $"Could not install: {ex.Message}";
+		}
+		IsUpdating = false;
+	}
+
+	#endregion
+
 	public bool DownloadOnMobileData
 	{
 		get => settings.DownloadOnMobileData;

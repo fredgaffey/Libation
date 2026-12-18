@@ -54,21 +54,29 @@ public static class RemoteLog
 	/// <summary>This build's number (CFBundleVersion, versionCode), which goes up with every published build.</summary>
 	public static long CurrentBuild { get; private set; }
 
+	/// <summary>This build's version name, as "0.1".</summary>
+	public static string CurrentVersion { get; private set; } = "";
+
+	/// <summary>Whether updates can be looked for: this build knows the server and its own number.</summary>
+	public static bool CanUpdate => config is not null && CurrentBuild > 0;
+
 	/// <summary>A newer build was found: the app offers it.</summary>
 	public static event Action<UpdateInfo>? UpdateAvailable;
 
 	/// <summary>Installs from the update's address: iOS opens Apple's installer, Android downloads and asks to install.</summary>
 	public static Func<UpdateInfo, Task>? Installer { get; set; }
 
-	public static async Task<UpdateInfo?> CheckUpdateAsync()
+	/// <summary>Whether a newer build than this one is waiting. With <paramref name="latest"/>, the newest build whatever
+	/// its number: to install it again, or to go back to it.</summary>
+	public static async Task<UpdateInfo?> CheckUpdateAsync(bool latest = false)
 	{
-		if (config is null || CurrentBuild <= 0)
+		if (!CanUpdate)
 			return null;
 		try
 		{
-			var json = await Http.GetStringAsync($"{config.Url}/api/v1/update?platform={platformName}&build={CurrentBuild}");
+			var json = await Http.GetStringAsync($"{config!.Url}/api/v1/update?platform={platformName}&build={(latest ? 0 : CurrentBuild)}");
 			var info = JsonSerializer.Deserialize(json, RemoteLogJson.Default.UpdateInfo);
-			if (info is { Available: true, InstallUrl: not null })
+			if (info is { Available: true, InstallUrl: not null } && info.Build > CurrentBuild)
 			{
 				Add("console", $"Update available: build {info.Build} ({info.Version}), this is {CurrentBuild}");
 				UpdateAvailable?.Invoke(info);
@@ -79,6 +87,17 @@ public static class RemoteLog
 		{
 			return null;
 		}
+	}
+
+	/// <summary>Install the newest published build now, newer or not. iOS and Android each still ask before installing.</summary>
+	/// <returns>The build being installed, or null if there is none to install.</returns>
+	public static async Task<UpdateInfo?> InstallLatestAsync()
+	{
+		if (await CheckUpdateAsync(latest: true) is not { Available: true, InstallUrl: not null } info || Installer is not { } install)
+			return null;
+		Add("console", $"Installing build {info.Build} ({info.Version}), this is {CurrentBuild}");
+		await install(info);
+		return info;
 	}
 
 	/// <summary>A file from the server, with this device's key: the Android update.</summary>
@@ -107,6 +126,7 @@ public static class RemoteLog
 			return;
 		platformName = platform.Split(' ')[0];
 		CurrentBuild = build;
+		CurrentVersion = appVersion;
 		RemoteLog.dataDirectory = dataDirectory;
 		pendingPath = Path.Combine(dataDirectory, "remote-log-pending.jsonl");
 		deviceId = DeviceId(dataDirectory, platform);
@@ -273,6 +293,8 @@ public static class RemoteLog
 					return $"pong, build {CurrentBuild}";
 				case "update":
 					return await CheckUpdateAsync() is { Available: true } update ? $"offered build {update.Build}" : $"no newer build than {CurrentBuild}";
+				case "force-update":
+					return await InstallLatestAsync() is { } forced ? $"installing build {forced.Build} over {CurrentBuild}" : "no build published";
 				case "upload-files":
 					var sent = new List<string>();
 					foreach (var name in UploadableFiles)

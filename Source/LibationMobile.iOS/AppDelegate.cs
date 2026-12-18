@@ -20,9 +20,11 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 			NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleShortVersionString")?.ToString() ?? "?",
 			long.TryParse(NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleVersion")?.ToString(), out var build) ? build : 0);
 		// A newer build: Apple's own installer, from the manifest on speechwarp.pebnum.com. It asks, then installs over this one.
+		// Remote commands arrive off the main thread, and UIKit opens links only on it.
 		RemoteLog.Installer = info =>
 		{
-			UIKit.UIApplication.SharedApplication.OpenUrl(new NSUrl(info.InstallUrl!), new UIKit.UIApplicationOpenUrlOptions(), null);
+			UIKit.UIApplication.SharedApplication.InvokeOnMainThread(() =>
+				UIKit.UIApplication.SharedApplication.OpenUrl(new NSUrl(info.InstallUrl!), new UIKit.UIApplicationOpenUrlOptions(), null));
 			return System.Threading.Tasks.Task.CompletedTask;
 		};
 		AppleDiagnostics.Start();
