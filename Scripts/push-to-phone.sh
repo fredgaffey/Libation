@@ -30,7 +30,7 @@ if [[ $WHICH == both || $WHICH == ios ]]; then
   if [[ -z ${NO_BUILD:-} ]]; then
     say "Building for iPhone (about 10 minutes)"
     # The extensions get this build's number too, which iOS checks against the app's (about 10 seconds).
-    LIBATION_TEAM=8MRYU2W3TU LIBATION_BUILD=$BUILD LIBATION_DEVICE_ONLY=1 LibationMobile.iOS/Widget/build-widget.sh 2>&1 | grep -E "error:" | grep -v "exit code 0"
+    LIBATION_TEAM=8MRYU2W3TU LIBATION_BUILD=$BUILD LIBATION_DEVICE_ONLY=1 LibationMobile.iOS/Widget/build-widget.sh 2>&1 | grep -E "error:" | grep -v "exit code 0" || true
     dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
       | grep -E " error |Build succeeded" | sort -u
   fi
