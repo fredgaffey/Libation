@@ -37,7 +37,13 @@ async function route(request, env) {
   // iOS's installer fetches the manifest and the app itself without our headers: the secret is in the path instead.
   // The same secret path also has a page to install the app the first time, before it can update itself.
   const ota = path.match(/^\/ota\/([A-Za-z0-9]+)(?:\/(manifest\.plist|app\.ipa|app\.apk))?$/);
-  if (ota && method === "GET") return sameSecret(ota[1], env.OTA_TOKEN) ? otaFile(env, url, ota[2] ?? "") : notFound();
+  if (ota && (method === "GET" || method === "HEAD")) {
+    if (!sameSecret(ota[1], env.OTA_TOKEN)) return notFound();
+    // What the phone's installer asks for, kept with the logs: an install that fails says nothing on the phone.
+    await env.DB.prepare("INSERT INTO logs (device, at, received, kind, text) VALUES (?, ?, ?, ?, ?)")
+      .bind("ota", Date.now(), Date.now(), "install", `${method} ${ota[2] ?? "page"} range=${request.headers.get("range") ?? "-"} ua=${request.headers.get("user-agent") ?? "-"}`).run();
+    return otaFile(env, url, ota[2] ?? "", request);
+  }
 
   if (path.startsWith("/api/v1/")) {
     const device = deviceFrom(request, env);
@@ -48,7 +54,7 @@ async function route(request, env) {
     if (method === "PUT" && path.startsWith("/api/v1/files/")) return putFile(env, device, path.slice("/api/v1/files/".length), request);
     if (method === "GET" && path === "/api/v1/commands") return deviceCommands(env, device);
     if (method === "GET" && path === "/api/v1/update") return updateInfo(env, url);
-    if (method === "GET" && path === "/api/v1/update/android.apk") return releaseFile(env, "android");
+    if ((method === "GET" || method === "HEAD") && path === "/api/v1/update/android.apk") return releaseFile(env, "android", request);
     const done = path.match(/^\/api\/v1\/commands\/(\d+)\/done$/);
     if (method === "POST" && done) return commandDone(env, device, Number(done[1]), await request.text());
     return json({ error: "not found" }, 404);
@@ -213,17 +219,37 @@ async function updateInfo(env, url) {
   return json({ available: true, build: info.build, hash: info.hash || null, version: info.version, notes: info.notes, installUrl });
 }
 
-async function releaseFile(env, platform) {
+/**
+ * The newest build's file. Answers HEAD, and byte ranges (206), as iOS's installer and Android's download manager
+ * fetch in parts and give up on a server that sends the whole file each time.
+ */
+async function releaseFile(env, platform, request) {
   const info = await latest(env, platform);
-  const object = info && await env.FILES.get(info.key);
-  if (!object) return notFound();
-  return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
+  const head = info && await env.FILES.head(info.key);
+  if (!head) return notFound();
+  const type = head.httpMetadata?.contentType ?? "application/octet-stream";
+  const size = head.size;
+  const base = { "content-type": type, "accept-ranges": "bytes", "etag": head.httpEtag, "cache-control": "no-store" };
+  if (request.method === "HEAD") return new Response(null, { headers: { ...base, "content-length": String(size) } });
+
+  const wanted = (request.headers.get("range") ?? "").match(/^bytes=(\d*)-(\d*)$/);
+  if (wanted && (wanted[1] || wanted[2])) {
+    let start, end;
+    if (wanted[1]) { start = Number(wanted[1]); end = wanted[2] ? Math.min(Number(wanted[2]), size - 1) : size - 1; }
+    else { start = Math.max(0, size - Number(wanted[2])); end = size - 1; }
+    if (start > end || start >= size)
+      return new Response(null, { status: 416, headers: { ...base, "content-range": `bytes */${size}` } });
+    const part = await env.FILES.get(info.key, { range: { offset: start, length: end - start + 1 } });
+    return new Response(part.body, { status: 206, headers: { ...base, "content-length": String(end - start + 1), "content-range": `bytes ${start}-${end}/${size}` } });
+  }
+  const object = await env.FILES.get(info.key);
+  return new Response(object.body, { headers: { ...base, "content-length": String(size) } });
 }
 
 /** What iOS reads to install the app over the air: where the .ipa is, and what it is. */
-async function otaFile(env, url, name) {
-  if (name === "app.ipa") return releaseFile(env, "ios");
-  if (name === "app.apk") return releaseFile(env, "android");
+async function otaFile(env, url, name, request) {
+  if (name === "app.ipa") return releaseFile(env, "ios", request);
+  if (name === "app.apk") return releaseFile(env, "android", request);
   if (name === "") return installPage(env, url);
   const info = await latest(env, "ios");
   if (!info) return notFound();
@@ -234,7 +260,7 @@ async function otaFile(env, url, name) {
 <key>assets</key><array><dict><key>kind</key><string>software-package</string>
 <key>url</key><string>${escape(`${url.origin}/ota/${env.OTA_TOKEN}/app.ipa?build=${info.build}`)}</string></dict></array>
 <key>metadata</key><dict><key>bundle-identifier</key><string>${escape(info.bundleId)}</string>
-<key>bundle-version</key><string>${escape(info.version)}</string><key>kind</key><string>software</string>
+<key>bundle-version</key><string>${escape(String(info.build))}</string><key>kind</key><string>software</string>
 <key>title</key><string>${escape(info.title)}</string></dict>
 </dict></array></dict></plist>`;
   return new Response(plist, { headers: { "content-type": "text/xml" } });
