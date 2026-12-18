@@ -677,7 +677,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	private void OfferUpdate(RemoteLog.UpdateInfo info)
 	{
 		update = info;
-		UpdateText = $"Update ready ({(string.IsNullOrEmpty(info.Version) ? "" : info.Version + ", ")}build {info.Build}) · tap to install"
+		UpdateText = $"Update ready ({info.Hash ?? "build " + info.Build}) · tap to install"
 			+ (string.IsNullOrEmpty(info.Notes) ? "" : $"\n{info.Notes}");
 	}
 

@@ -44,6 +44,7 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 	private void OpenPage(string name)
 	{
 		Page = name ?? "";
+		OnPropertyChanged(nameof(BuildText));
 		if (Page == "sleep")
 			RefreshPermissions();
 		// The front page's summaries may have changed in the group just closed.
@@ -332,10 +333,9 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 
 	#region Updates
 
-	/// <summary>This build, as "Version 0.1 · build 512345".</summary>
-	public string BuildText => RemoteLog.CurrentBuild > 0
-		? $"Version {RemoteLog.CurrentVersion} · build {RemoteLog.CurrentBuild}"
-		: $"Version {RemoteLog.CurrentVersion}";
+	/// <summary>This build, as "Build 3f9a0c21b7de · 505739": the hash of its binary, then the number iOS and Android
+	/// compare.</summary>
+	public string BuildText => $"Build {(RemoteLog.BinaryHash is { Length: > 0 } hash ? hash : "…")} · {RemoteLog.CurrentBuild}";
 
 	public bool CanUpdate => RemoteLog.CanUpdate;
 
@@ -354,10 +354,11 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 	private async Task CheckForUpdates()
 	{
 		IsUpdating = true;
+		OnPropertyChanged(nameof(BuildText));
 		UpdateStatus = "Looking…";
 		var info = await RemoteLog.CheckUpdateAsync();
 		UpdateStatus = info is null ? "Could not reach the update server"
-			: info is { Available: true } && info.Build > RemoteLog.CurrentBuild ? $"Build {info.Build} is ready: tap the banner below, or Install latest"
+			: info is { Available: true } && info.Build > RemoteLog.CurrentBuild ? $"Build {info.Hash ?? info.Build.ToString()} is ready: tap the banner below, or Install latest"
 			: "Up to date";
 		IsUpdating = false;
 	}
@@ -371,12 +372,12 @@ public partial class SettingsViewModel(MobileSettings settings, Action changed, 
 		try
 		{
 			if (await RemoteLog.CheckUpdateAsync(latest: true) is { Available: true } newest && newest.Build == RemoteLog.CurrentBuild)
-				UpdateStatus = $"You already have the newest build ({newest.Build})";
+				UpdateStatus = $"You already have the newest build ({newest.Hash ?? newest.Build.ToString()})";
 			else
 			{
 				var info = await RemoteLog.InstallLatestAsync();
 				UpdateStatus = info is null ? "Nothing published, or the server could not be reached"
-					: $"Build {info.Build}: tap Install on the prompt, then wait for the icon on the Home Screen";
+					: $"Build {info.Hash ?? info.Build.ToString()}: tap Install on the prompt, then wait for the icon on the Home Screen";
 			}
 		}
 		catch (Exception ex)

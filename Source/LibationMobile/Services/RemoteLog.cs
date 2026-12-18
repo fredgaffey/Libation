@@ -48,11 +48,47 @@ public static class RemoteLog
 	#region Updates
 
 	/// <summary>A newer build waiting on the server, and where to install it from.</summary>
-	public sealed record UpdateInfo(bool Available, long Build, string? Version, string? Notes, string? InstallUrl);
+	public sealed record UpdateInfo(bool Available, long Build, string? Version, string? Notes, string? InstallUrl, string? Hash = null);
 
 	private static string platformName = "";
 	/// <summary>This build's number (CFBundleVersion, versionCode), which goes up with every published build.</summary>
 	public static long CurrentBuild { get; private set; }
+
+	/// <summary>
+	/// The first 12 hex digits of the SHA-256 of this build's own binary (iOS: the app's executable; Android: the APK):
+	/// different for every build, and the same as the hash publish-update.sh prints and the server shows. Empty until
+	/// worked out, a moment after start.
+	/// </summary>
+	public static string BinaryHash { get; private set; } = "";
+
+	/// <summary>Worked out off the main thread, and kept beside the data with the file's size and time, so only a new
+	/// build is read through (about 85 MB on iOS, a tenth of a second).</summary>
+	private static void HashBinary(string? path)
+	{
+		if (path is null || !File.Exists(path))
+			return;
+		_ = Task.Run(() =>
+		{
+			try
+			{
+				var info = new FileInfo(path);
+				var stamp = $"{info.Length} {info.LastWriteTimeUtc.Ticks}";
+				var cache = Path.Combine(dataDirectory, "binary-hash");
+				if (File.Exists(cache) && File.ReadAllLines(cache) is [var cachedStamp, var cachedHash] && cachedStamp == stamp)
+				{
+					BinaryHash = cachedHash;
+					return;
+				}
+				using var file = File.OpenRead(path);
+				BinaryHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file))[..12];
+				File.WriteAllLines(cache, [stamp, BinaryHash]);
+				Add("console", $"This build's hash: {BinaryHash}");
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+			{
+			}
+		});
+	}
 
 	/// <summary>This build's version name, as "0.1".</summary>
 	public static string CurrentVersion { get; private set; } = "";
@@ -79,7 +115,7 @@ public static class RemoteLog
 			var info = JsonSerializer.Deserialize(json, RemoteLogJson.Default.UpdateInfo);
 			if (info is { Available: true, InstallUrl: not null } && info.Build > CurrentBuild)
 			{
-				Add("console", $"Update available: build {info.Build} ({info.Version}), this is {CurrentBuild}");
+				Add("console", $"Update available: {info.Hash} (build {info.Build}), this is {BinaryHash} (build {CurrentBuild})");
 				UpdateAvailable?.Invoke(info);
 			}
 			return info;
@@ -136,7 +172,8 @@ public static class RemoteLog
 	/// <summary>Start: capture the console from here on, and send what was left from last time.</summary>
 	/// <param name="platform">"ios" or "android", with the model, as "ios iPhone14,2".</param>
 	/// <param name="build">This build's number, to tell whether the server has a newer one.</param>
-	public static void Start(string dataDirectory, string platform, string appVersion, long build = 0)
+	/// <param name="binaryPath">This build's binary, to hash: the iOS executable, or the Android APK.</param>
+	public static void Start(string dataDirectory, string platform, string appVersion, long build = 0, string? binaryPath = null)
 	{
 		config = LoadConfig();
 		if (config is null)
@@ -153,6 +190,7 @@ public static class RemoteLog
 		Http.DefaultRequestHeaders.Add("x-app-version", appVersion);
 		Console.SetOut(new TeeWriter(Console.Out));
 		Add("console", $"App started ({platform}, {appVersion}, build {build})");
+		HashBinary(binaryPath);
 		_ = Task.Run(LoopAsync);
 	}
 
@@ -316,7 +354,7 @@ public static class RemoteLog
 			switch (command.Command)
 			{
 				case "ping":
-					return $"pong, build {CurrentBuild}";
+					return $"pong, build {CurrentBuild}, hash {BinaryHash}";
 				case "update":
 					return await CheckUpdateAsync() is { Available: true } update ? $"offered build {update.Build}" : $"no newer build than {CurrentBuild}";
 				case "force-update":

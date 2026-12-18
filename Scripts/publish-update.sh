@@ -24,12 +24,15 @@ trap 'rm -rf "$OUT"' EXIT
 [ -f LibationMobile/remote-log.json ] || { echo "LibationMobile/remote-log.json is missing: the app would never find updates."; exit 1; }
 
 # Uploads run in the background, so the next build starts at once; the script waits for them at the end.
-upload() { # platform file version bundle-id
-  echo "Uploading $1, $(du -h "$2" | cut -f1), while going on"
+# Each build is named by the hash of its binary (the iOS executable, the Android APK): the app works out the same hash
+# of itself and shows it in Settings, so it is plain which build a phone has. The build number stays, for iOS and
+# Android to compare.
+upload() { # platform file version bundle-id hash
+  echo "Uploading $1 $5, $(du -h "$2" | cut -f1), while going on"
   ( curl -4 -sf -X PUT "$BASE/admin/releases/$1" -H "Authorization: Bearer $KEY" \
-      -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" \
+      -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" -H "x-hash: $5" \
       -H "content-type: application/octet-stream" --data-binary @"$2" >/dev/null \
-    && echo "$1 uploaded: build $BUILD is live" || echo "$1 upload FAILED" ) &
+    && echo "$1 uploaded: $5 (build $BUILD) is live" || echo "$1 upload FAILED" ) &
 }
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
@@ -41,7 +44,8 @@ if [[ $WHICH == both || $WHICH == ios ]]; then
   APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app
   mkdir -p "$OUT/Payload" && cp -R "$APP" "$OUT/Payload/"
   (cd "$OUT" && zip -qry libation.ipa Payload)
-  upload ios "$OUT/libation.ipa" "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+  upload ios "$OUT/libation.ipa" "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")" \
+    "$(shasum -a 256 "$APP/LibationMobile.iOS" | cut -c1-12)"
 fi
 
 if [[ $WHICH == both || $WHICH == android ]]; then
@@ -49,7 +53,7 @@ if [[ $WHICH == both || $WHICH == android ]]; then
   dotnet build LibationMobile.Android/LibationMobile.Android.csproj -c Release -p:AndroidPackageFormat=apk -p:ApplicationVersion=$BUILD --no-restore \
     -p:AndroidSdkDirectory="$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME" 2>&1 | grep -E " error |Build succeeded" | sort -u
   cp LibationMobile.Android/bin/Release/net10.0-android/io.github.freddygaffey.libationmobile-Signed.apk "$OUT/libation.apk"
-  upload android "$OUT/libation.apk" 0.1 io.github.freddygaffey.libationmobile
+  upload android "$OUT/libation.apk" 0.1 io.github.freddygaffey.libationmobile "$(shasum -a 256 "$OUT/libation.apk" | cut -c1-12)"
 fi
 
 wait

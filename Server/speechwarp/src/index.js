@@ -189,7 +189,7 @@ async function putRelease(env, platform, request) {
   if (!Number.isInteger(build) || build <= 0) return json({ error: "x-build needed" }, 400);
   const key = `releases/${platform}/${build}.${platform === "ios" ? "ipa" : "apk"}`;
   await env.FILES.put(key, request.body, { httpMetadata: { contentType: platform === "ios" ? "application/octet-stream" : "application/vnd.android.package-archive" } });
-  const info = { build, version: request.headers.get("x-version") ?? "", notes: request.headers.get("x-notes") ?? "", key, uploaded: new Date().toISOString(),
+  const info = { build, hash: request.headers.get("x-hash") ?? "", version: request.headers.get("x-version") ?? "", notes: request.headers.get("x-notes") ?? "", key, uploaded: new Date().toISOString(),
     bundleId: request.headers.get("x-bundle-id") ?? "", title: request.headers.get("x-title") ?? "Libation" };
   await env.FILES.put(`releases/${platform}.json`, JSON.stringify(info), { httpMetadata: { contentType: "application/json" } });
   return json(info);
@@ -210,7 +210,7 @@ async function updateInfo(env, url) {
   const installUrl = platform === "ios"
     ? `itms-services://?action=download-manifest&url=${encodeURIComponent(`${url.origin}/ota/${env.OTA_TOKEN}/manifest.plist`)}`
     : `${url.origin}/api/v1/update/android.apk`;
-  return json({ available: true, build: info.build, version: info.version, notes: info.notes, installUrl });
+  return json({ available: true, build: info.build, hash: info.hash || null, version: info.version, notes: info.notes, installUrl });
 }
 
 async function releaseFile(env, platform) {
@@ -246,7 +246,7 @@ async function installPage(env, url) {
   const base = `${url.origin}/ota/${env.OTA_TOKEN}`;
   const iosLink = `itms-services://?action=download-manifest&url=${encodeURIComponent(`${base}/manifest.plist`)}`;
   const row = (info, href, label) => info
-    ? `<p><a href="${href}">${label}</a><br><small>build ${info.build} · ${info.uploaded.slice(0, 16).replace("T", " ")} UTC</small></p>`
+    ? `<p><a href="${href}">${label}</a><br><small>${info.hash || "build " + info.build} · ${info.uploaded.slice(0, 16).replace("T", " ")} UTC</small></p>`
     : `<p>${label}: nothing published</p>`;
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>Install</title>

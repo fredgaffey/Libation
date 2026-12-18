@@ -19,7 +19,8 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		RemoteLog.Start(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
 			$"ios {AppleDiagnostics.Model()} {UIKit.UIDevice.CurrentDevice.SystemVersion}",
 			NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleShortVersionString")?.ToString() ?? "?",
-			long.TryParse(NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleVersion")?.ToString(), out var build) ? build : 0);
+			long.TryParse(NSBundle.MainBundle.ObjectForInfoDictionary("CFBundleVersion")?.ToString(), out var build) ? build : 0,
+			NSBundle.MainBundle.ExecutablePath);
 		// A newer build: Apple's own installer, from the manifest on speechwarp.pebnum.com. It asks, then installs over this one.
 		// Remote commands arrive off the main thread, and UIKit opens links only on it.
 		RemoteLog.Installer = info =>

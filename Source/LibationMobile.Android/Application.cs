@@ -21,7 +21,8 @@ public class Application : AvaloniaAndroidApplication<App>
 		LibationMobile.Services.RemoteLog.Start(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
 			$"android {model} {release}",
 			PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?",
-			PackageManager?.GetPackageInfo(PackageName!, 0)?.LongVersionCode ?? 0);
+			PackageManager?.GetPackageInfo(PackageName!, 0)?.LongVersionCode ?? 0,
+			ApplicationInfo?.SourceDir);
 		LibationMobile.Services.RemoteLog.Installer = info => AndroidUpdater.InstallAsync(this, info);
 		AndroidDiagnostics.ReportLastExit(this);
 		LibationMobile.Services.MobileData.Platform = new AndroidNetworkState(this);
