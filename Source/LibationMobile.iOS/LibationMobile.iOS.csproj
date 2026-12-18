@@ -4,8 +4,6 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-ios</TargetFramework>
     <SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion>
-    <!-- Both restored, so device and simulator builds can each run without restoring again. -->
-    <RuntimeIdentifiers>ios-arm64;iossimulator-arm64</RuntimeIdentifiers>
     <Nullable>enable</Nullable>
     <RootNamespace>LibationMobile.iOS</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
