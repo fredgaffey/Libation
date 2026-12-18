@@ -33,14 +33,15 @@ public static class PhoneTests
 	/// <summary>A format tried, by codec and bit rate (mono).</summary>
 	public sealed record Format(string Codec, int Bitrate)
 	{
-		public string Name => $"{(Codec == "aach" ? "HE-AAC" : "AAC")} {Bitrate / 1000}k";
-		public string FileName => $"{Codec}-{Bitrate / 1000}k.m4a";
+		public string Name => $"{Codec switch { "aach" => "HE-AAC", "opus" => "Opus", _ => "AAC" }} {Bitrate / 1000}k";
+		public string FileName => $"{Codec}-{Bitrate / 1000}k.{(Codec == "opus" ? "caf" : "m4a")}";
 	}
 
 	public static readonly IReadOnlyList<Format> Formats =
 	[
 		new("aac", 96000), new("aac", 64000), new("aac", 48000), new("aac", 32000),
 		new("aach", 48000), new("aach", 32000), new("aach", 24000), new("aach", 16000),
+		new("opus", 48000), new("opus", 32000), new("opus", 24000), new("opus", 16000), new("opus", 12000),
 	];
 
 	private const float FAST = 4f;
@@ -146,16 +147,9 @@ public static class PhoneTests
 				var mbPerHour = new FileInfo(path).Length / Excerpt.TotalHours / 1_000_000;
 
 				using var back = AudioBackend.OpenSource(path);
-				// HE-AAC of a 22 kHz book is made at 44 kHz: back to the book's rate (pairs averaged; nothing is above 11 kHz).
-				var factor = Math.Max(1, back.SampleRate / rate);
-				var decoded = Mono(Read(back, original.Length * factor * back.Channels, out var decodeBack), back.Channels, original.Length * factor);
-				if (factor == 2)
-				{
-					var halved = new float[decoded.Length / 2];
-					for (var i = 0; i < halved.Length; i++)
-						halved[i] = (decoded[2 * i] + decoded[2 * i + 1]) / 2;
-					decoded = halved;
-				}
+				// Opus is made at 48 kHz and HE-AAC at 44 kHz or more: back to the book's rate to compare.
+				var backFrames = (int)((long)original.Length * back.SampleRate / rate);
+				var decoded = ToRate(Mono(Read(back, backFrames * back.Channels, out var decodeBack), back.Channels, backFrames), back.SampleRate, rate);
 				var decode = Excerpt.TotalSeconds / Math.Max(decodeBack.TotalSeconds, 0.001);
 
 				var diff = SoundDifference(original, decoded, rate);
@@ -194,6 +188,23 @@ public static class PhoneTests
 		}
 		took = watch.Elapsed;
 		return filled == samples ? all : all[..filled];
+	}
+
+	/// <summary>Linear resampling, enough for comparing the speech band; no change when the rates match.</summary>
+	private static float[] ToRate(float[] mono, int from, int to)
+	{
+		if (from == to)
+			return mono;
+		var output = new float[(int)((long)mono.Length * to / from)];
+		var step = from / (double)to;
+		for (var i = 0; i < output.Length; i++)
+		{
+			var x = i * step;
+			var j = (int)x;
+			var t = (float)(x - j);
+			output[i] = j + 1 < mono.Length ? mono[j] * (1 - t) + mono[j + 1] * t : mono[Math.Min(j, mono.Length - 1)];
+		}
+		return output;
 	}
 
 	private static float[] Mono(float[] interleaved, int channels, int frames)

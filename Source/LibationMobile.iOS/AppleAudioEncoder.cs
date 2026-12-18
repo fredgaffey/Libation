@@ -7,55 +7,24 @@ using System.IO;
 
 namespace LibationMobile.iOS;
 
-/// <summary>Encodes with Apple's own AAC and HE-AAC encoders, through AVAudioFile, into .m4a.</summary>
+/// <summary>
+/// Encodes with Apple's own encoders through AVAudioFile: AAC and HE-AAC into .m4a, Opus into .caf. Each takes only
+/// some sample rates (HE-AAC 32 kHz and up, Opus 48 kHz), so the sound is first resampled with Apple's converter.
+/// </summary>
 public sealed class AppleAudioEncoder : IAudioEncoder
 {
-	private const int CHUNK = 8192;
-
-	/// <summary>Twice the sample rate, by a windowed-sinc filter (32 taps): no images above the old Nyquist.</summary>
-	private static float[] Double(ReadOnlySpan<float> input)
-	{
-		const int HALF = 16;
-		var taps = new float[2 * HALF];
-		for (var k = 0; k < taps.Length; k++)
-		{
-			// The sample halfway between input k - HALF + 1 and its neighbour, weighted by sinc and a Blackman window.
-			var x = k - HALF + 0.5;
-			var window = 0.42 + 0.5 * Math.Cos(Math.PI * x / HALF) + 0.08 * Math.Cos(2 * Math.PI * x / HALF);
-			taps[k] = (float)(Math.Sin(Math.PI * x) / (Math.PI * x) * window);
-		}
-		var output = new float[input.Length * 2];
-		for (var i = 0; i < input.Length; i++)
-		{
-			output[2 * i] = input[i];
-			var sum = 0f;
-			for (var k = 0; k < taps.Length; k++)
-			{
-				var j = i + k - HALF + 1;
-				if (j >= 0 && j < input.Length)
-					sum += input[j] * taps[k];
-			}
-			output[2 * i + 1] = sum;
-		}
-		return output;
-	}
+	private const uint CHUNK = 8192;
 
 	public unsafe void Encode(ReadOnlySpan<float> mono, int sampleRate, string path, string codec, int bitrate)
 	{
 		File.Delete(path);
-		// HE-AAC works from 32 kHz up: a 22 kHz book is doubled first (its sound is unchanged; nothing is above 11 kHz).
-		if (codec == "aach" && sampleRate < 32000)
+		var (format, rate) = codec switch
 		{
-			mono = Double(mono);
-			sampleRate *= 2;
-		}
-		var settings = new AudioSettings
-		{
-			Format = codec == "aach" ? AudioFormatType.MPEG4AAC_HE : AudioFormatType.MPEG4AAC,
-			SampleRate = sampleRate,
-			NumberChannels = 1,
-			EncoderBitRate = bitrate,
+			"opus" => (AudioFormatType.Opus, 48000),
+			"aach" => (AudioFormatType.MPEG4AAC_HE, Math.Max(sampleRate, 44100)),
+			_ => (AudioFormatType.MPEG4AAC, sampleRate),
 		};
+		var settings = new AudioSettings { Format = format, SampleRate = rate, NumberChannels = 1, EncoderBitRate = bitrate };
 		AVAudioFile file;
 		NSError? error;
 		try
@@ -64,20 +33,50 @@ public sealed class AppleAudioEncoder : IAudioEncoder
 		}
 		catch (Exception)
 		{
-			throw new IOException($"not possible at {sampleRate} Hz");
+			throw new IOException($"not possible at {rate} Hz, {bitrate / 1000} kbps");
 		}
 		using var _ = file;
 		if (error is not null)
 			throw new IOException(error.LocalizedDescription);
+
+		var samples = rate == sampleRate ? mono.ToArray() : Resample(mono, sampleRate, file.ProcessingFormat);
 		using var buffer = new AVAudioPcmBuffer(file.ProcessingFormat, CHUNK);
 		var channel = ((float**)buffer.FloatChannelData)[0];
-		for (var offset = 0; offset < mono.Length; offset += CHUNK)
+		for (var offset = 0; offset < samples.Length; offset += (int)CHUNK)
 		{
-			var count = Math.Min(CHUNK, mono.Length - offset);
-			mono.Slice(offset, count).CopyTo(new Span<float>(channel, count));
+			var count = Math.Min((int)CHUNK, samples.Length - offset);
+			samples.AsSpan(offset, count).CopyTo(new Span<float>(channel, count));
 			buffer.FrameLength = (uint)count;
 			if (!file.WriteFromBuffer(buffer, out error) || error is not null)
 				throw new IOException(error?.LocalizedDescription ?? "the encoder refused it");
 		}
+	}
+
+	/// <summary>Mono samples at <paramref name="fromRate"/>, converted to <paramref name="to"/>'s rate by AVAudioConverter.</summary>
+	private static unsafe float[] Resample(ReadOnlySpan<float> mono, int fromRate, AVAudioFormat to)
+	{
+		using var from = new AVAudioFormat(AVAudioCommonFormat.PCMFloat32, fromRate, 1, false);
+		using var converter = new AVAudioConverter(from, to);
+		using var input = new AVAudioPcmBuffer(from, (uint)mono.Length);
+		mono.CopyTo(new Span<float>(((float**)input.FloatChannelData)[0], mono.Length));
+		input.FrameLength = (uint)mono.Length;
+
+		var capacity = (uint)Math.Ceiling(mono.Length * to.SampleRate / fromRate) + 4096;
+		using var output = new AVAudioPcmBuffer(to, capacity);
+		var given = false;
+		converter.ConvertToBuffer(output, out var error, (uint _, out AVAudioConverterInputStatus status) =>
+		{
+			if (given)
+			{
+				status = AVAudioConverterInputStatus.EndOfStream;
+				return null!;
+			}
+			given = true;
+			status = AVAudioConverterInputStatus.HaveData;
+			return input;
+		});
+		if (error is not null)
+			throw new IOException($"resampling: {error.LocalizedDescription}");
+		return new Span<float>(((float**)output.FloatChannelData)[0], (int)output.FrameLength).ToArray();
 	}
 }
