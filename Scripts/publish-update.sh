@@ -42,7 +42,7 @@ upload() { # platform file version bundle-id hash
 }
 
 if [[ $WHICH == both || $WHICH == ios ]]; then
-  echo "== Building for iPhone, build $BUILD (about 10 minutes)"
+  echo "== Building for iPhone, build $BUILD (about 10 minutes; LIBATION_QUICK=1 about 2)"
   # The extensions get this build's number too, which iOS checks against the app's (about 10 seconds).
   LIBATION_TEAM=8MRYU2W3TU LIBATION_BUILD=$BUILD LIBATION_DEVICE_ONLY=1 LibationMobile.iOS/Widget/build-widget.sh 2>&1 | grep -E "error:" | grep -v "exit code 0" || true
   dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore ${EXTRA[@]+"${EXTRA[@]}"} 2>&1 \
@@ -71,5 +71,5 @@ fi
 
 wait
 [[ -z ${LIBATION_NO_UPLOAD:-} ]] || { echo "Built build $BUILD, nothing uploaded."; exit 0; }
-echo "Published build $BUILD.Phones offer it the next time the app opens, or within 5 minutes while it is open."
+echo "Published build $BUILD. Phones offer it the next time the app opens, or within 5 minutes while it is open."
 echo "To have them look now:  Server/speechwarp/sw cmd '*' update"
