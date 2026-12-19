@@ -74,6 +74,13 @@ async function route(request, env) {
     if (method === "GET" && path === "/admin/releases") return json(await listReleases(env, url.searchParams.get("platform") || "ios"));
     if ((method === "PUT" || method === "DELETE") && path === "/admin/golden") return setGolden(env, url, method === "DELETE");
     if (method === "PUT" && path === "/admin/release-info") return setReleaseInfo(env, url);
+    const cancel = path.match(/^\/admin\/commands\/(\d+)\/cancel$/);
+    if (method === "POST" && cancel) {
+      // Marks a command done without running it, so devices stop being handed it (a long job that never finishes
+      // would otherwise start again at every launch).
+      const changed = await env.DB.prepare("UPDATE commands SET done = ?, result = 'cancelled by admin' WHERE id = ? AND done IS NULL").bind(Date.now(), Number(cancel[1])).run();
+      return json({ cancelled: changed.meta.changes });
+    }
     if (method === "GET" && path === "/admin/commands")
       return json((await env.DB.prepare("SELECT * FROM commands ORDER BY id DESC LIMIT 100").all()).results);
     return json({ error: "not found" }, 404);

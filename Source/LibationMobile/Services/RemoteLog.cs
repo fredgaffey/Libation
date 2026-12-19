@@ -344,6 +344,24 @@ public static class RemoteLog
 	/// each ran every command, so an update offered its install prompt over and over (2026-12-18).</summary>
 	private static readonly SemaphoreSlim CommandGate = new(1, 1);
 
+	/// <summary>Counts this start of command <paramref name="id"/> (kept in a file, as the app may be killed) and returns the count.</summary>
+	private static int CommandStarts(long id)
+	{
+		var path = Path.Combine(dataDirectory, "command-starts");
+		try
+		{
+			var lines = File.Exists(path) ? File.ReadAllLines(path).ToList() : [];
+			var count = lines.Count(l => l == id.ToString()) + 1;
+			lines.Add(id.ToString());
+			File.WriteAllLines(path, lines.TakeLast(200));
+			return count;
+		}
+		catch (IOException)
+		{
+			return 1;
+		}
+	}
+
 	private static async Task CheckCommandsAsync()
 	{
 		if (config is null || !await CommandGate.WaitAsync(0))
@@ -354,7 +372,10 @@ public static class RemoteLog
 			var commands = JsonSerializer.Deserialize(await Http.GetStringAsync(config.Url + "/api/v1/commands"), RemoteLogJson.Default.ListRemoteLogCommand) ?? [];
 			foreach (var command in commands)
 			{
-				var result = await RunAsync(command);
+				// A command the app never finishes (killed or sent to the background part way) would start again
+				// at every launch: after three starts it is reported done without running.
+				var starts = CommandStarts(command.Id);
+				var result = starts > 3 ? $"gave up: started {starts - 1} times without finishing" : await RunAsync(command);
 				using var content = new StringContent(result, Encoding.UTF8, "text/plain");
 				using var _ = await Http.PostAsync($"{config.Url}/api/v1/commands/{command.Id}/done", content);
 			}

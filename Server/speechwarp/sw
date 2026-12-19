@@ -9,6 +9,7 @@
 #   sw cmd <device|*> <command>        queue a command: ping, upload-files, list-files, diagnostics (iOS)
 #   sw run <device> <command>          queue a command and wait for the answer (e.g. sw run ios-8f6fb2aa phone-tests)
 #   sw commands                        recent commands and their results
+#   sw cancel <id>                     stop handing out a command that has not finished
 #   sw releases [ios|android]          kept builds, newest first, with golden (known good) marks
 #   sw golden <ios|android> <build> [note]   mark a build golden; -<build> unmarks
 #   sw rollback <build>                go back: the link that installs an earlier iPhone build
@@ -51,6 +52,7 @@ for r in json.load(sys.stdin)[:15]:
     url=$(curl -sf "${auth[@]}" "$BASE/admin/install-link" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')
     echo "itms-services://?action=download-manifest&url=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$url/manifest-$2.plist")"
     echo "or open $url on the phone and pick build $2" ;;
+  cancel) curl -sf -X POST "${auth[@]}" "$BASE/admin/commands/$2/cancel"; echo ;;
   install-link) curl -sf "${auth[@]}" "$BASE/admin/install-link" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])' ;;
   run) # queue a command and wait for the phone's answer (debug mode on and the app open: a few seconds)
     id=$(curl -sf "${auth[@]}" -X POST "$BASE/admin/commands" -d "{\"device\":\"$2\",\"command\":\"$3\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')

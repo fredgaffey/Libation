@@ -56,6 +56,8 @@ public class MobileSettings
 		public bool UseHeadMovement { get; set; } = true;
 		/// <summary>When each downloaded book's download was asked for, so a new download sorts as just listened to.</summary>
 		public Dictionary<string, DateTimeOffset> DownloadTimes { get; set; } = new();
+		/// <summary>Books downloaded in bulk or by remote command: their download does not put them at the top of "recent".</summary>
+		public HashSet<string> QuietDownloads { get; set; } = new();
 		public bool WarmUp { get; set; }
 		public float WarmUpPercent { get; set; } = 20f;
 		public float WarmUpMinutes { get; set; } = 3f;
@@ -794,6 +796,22 @@ public class MobileSettings
 			else if (!state.DownloadTimes.Remove(bookId))
 				return;
 			Save();
+		}
+	}
+
+	/// <summary>Whether this book's download was a quiet one (bulk or remote), not something the listener chose just now.</summary>
+	public bool IsQuietDownload(string bookId)
+	{
+		lock (locker)
+			return state.QuietDownloads.Contains(bookId);
+	}
+
+	public void SetQuietDownload(string bookId, bool quiet)
+	{
+		lock (locker)
+		{
+			if (quiet ? state.QuietDownloads.Add(bookId) : state.QuietDownloads.Remove(bookId))
+				Save();
 		}
 	}
 

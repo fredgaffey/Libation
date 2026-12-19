@@ -494,6 +494,8 @@ public partial class LibraryViewModel : ObservableObject
 		});
 		if (chosen.Count == 0)
 			return "every book is already downloaded";
+		foreach (var item in chosen)
+			settings.SetQuietDownload(item.Book.Asin, true);   // not "recent": the listener did not pick these
 		_ = Task.Run(async () =>
 		{
 			foreach (var item in chosen)
@@ -501,6 +503,16 @@ public partial class LibraryViewModel : ObservableObject
 		});
 		return $"downloading {chosen.Count} (narrators already on the phone: {haveNarrators}):\n"
 			+ string.Join("\n", chosen.Select(b => $"{b.Book.Asin} {b.Book.Title} · {b.Book.Narrators} · {b.Book.LengthMinutes / 60.0:0.0} h"));
+	}
+
+	/// <summary>The remote "not-recent:ASIN,ASIN" command: take downloaded books out of the top of "recent".</summary>
+	public string MarkNotRecent(string argument)
+	{
+		var ids = argument.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+		foreach (var id in ids)
+			settings.SetQuietDownload(id, true);
+		Dispatcher.UIThread.Post(ApplySort);
+		return $"{ids.Length} books no longer count their download as recent";
 	}
 
 	[RelayCommand]
@@ -517,6 +529,7 @@ public partial class LibraryViewModel : ObservableObject
 		downloader.DeletePartial(item.Book.Asin);
 		pdfs?.Delete(item.Book.Asin);
 		settings.SetDownloadTime(item.Book.Asin, null);
+		settings.SetQuietDownload(item.Book.Asin, false);
 		item.State = DownloadState.NotDownloaded;
 		RefreshItem(item);
 		ApplyFilter();
@@ -624,7 +637,9 @@ public partial class LibraryViewModel : ObservableObject
 	private DateTimeOffset LastActivity(BookItemViewModel book)
 	{
 		var latest = LastListened(book);
-		if (book.State != DownloadState.NotDownloaded && settings.GetDownloadTime(book.Book.Asin) is { } downloaded && downloaded > latest)
+		// A download counts as activity only when the listener asked for it, not a bulk or remote one.
+		if (book.State != DownloadState.NotDownloaded && !settings.IsQuietDownload(book.Book.Asin)
+			&& settings.GetDownloadTime(book.Book.Asin) is { } downloaded && downloaded > latest)
 			latest = downloaded;
 		return book.Book.Purchased > latest ? book.Book.Purchased : latest;
 	}
