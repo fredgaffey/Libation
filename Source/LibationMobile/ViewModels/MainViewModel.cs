@@ -262,6 +262,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		RemoteLog.QuickCommands = () => settings.DebugMode;
 		RemoteLog.AppCommands["subscribe"] = url => Podcasts.SubscribeByUrlAsync(url);
 		PhoneTests.IsListening = () => NowPlaying?.IsPlaying == true;
+		RemoteLog.AppCommands["download"] = count => Library.DownloadMoreAsync(count);
 		RemoteLog.AppCommands["stay-awake"] = on => Task.FromResult(StayAwake.Command(on));
 		BookServer.Books = () => Library?.AllDownloaded()
 			.Select(b => (b.Book.Asin, b.Title, (string?)b.Author, b.Book.Length, Library.BookPath(b.Book.Asin)))

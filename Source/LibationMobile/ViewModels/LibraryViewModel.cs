@@ -471,6 +471,38 @@ public partial class LibraryViewModel : ObservableObject
 		}
 	}
 
+	/// <summary>
+	/// The remote "download:N" command: N more books, chosen for variety (narrators not yet downloaded first, then
+	/// ordinary lengths of 4 to 15 hours), downloaded one after another as if tapped. Mobile data rules still apply.
+	/// </summary>
+	public async Task<string> DownloadMoreAsync(string argument)
+	{
+		var wanted = int.TryParse(argument, out var n) ? Math.Clamp(n, 1, 50) : 10;
+		var (chosen, haveNarrators) = await Dispatcher.UIThread.InvokeAsync(() =>
+		{
+			var have = allBooks.Where(b => b.State != DownloadState.NotDownloaded)
+				.Select(b => b.Book.Narrators ?? "").ToHashSet();
+			var picks = allBooks.Where(b => b.State == DownloadState.NotDownloaded)
+				.OrderBy(b => have.Contains(b.Book.Narrators ?? "") ? 1 : 0)
+				.ThenBy(b => b.Book.LengthMinutes is >= 240 and <= 900 ? 0 : 1)
+				.ThenBy(b => b.Book.LengthMinutes)
+				.GroupBy(b => b.Book.Narrators ?? "")   // one book per narrator
+				.Select(g => g.First())
+				.Take(wanted)
+				.ToList();
+			return (picks, have.Count);
+		});
+		if (chosen.Count == 0)
+			return "every book is already downloaded";
+		_ = Task.Run(async () =>
+		{
+			foreach (var item in chosen)
+				await Dispatcher.UIThread.InvokeAsync(() => Download(item));
+		});
+		return $"downloading {chosen.Count} (narrators already on the phone: {haveNarrators}):\n"
+			+ string.Join("\n", chosen.Select(b => $"{b.Book.Asin} {b.Book.Title} · {b.Book.Narrators} · {b.Book.LengthMinutes / 60.0:0.0} h"));
+	}
+
 	[RelayCommand]
 	private void CancelDownload(BookItemViewModel item) => item.DownloadCancellation?.Cancel();
 
