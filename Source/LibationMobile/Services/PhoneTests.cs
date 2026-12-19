@@ -65,6 +65,23 @@ public static class PhoneTests
 	/// <summary>Set by the app: every downloaded book, for tests that choose one.</summary>
 	public static Func<IReadOnlyList<(string Id, string Title, string Path, TimeSpan Length)>>? Books { get; set; }
 
+	/// <summary>True while a book or episode is playing. Background work (encoding, uploading) waits while it is, so
+	/// it never competes with playback: decoding and encoding at once starved the player and made it crackle.</summary>
+	public static Func<bool>? IsListening { get; set; }
+
+	/// <summary>Wait while the listener is listening; says so once.</summary>
+	public static async Task GiveWayAsync(Action<string>? say, CancellationToken token)
+	{
+		var said = false;
+		while (IsListening?.Invoke() == true)
+		{
+			if (!said && say is not null)
+				say("Paused while you listen; carries on when playback stops");
+			said = true;
+			await Task.Delay(2000, token);
+		}
+	}
+
 	/// <summary>Length of each piece a whole book is sent in: about 7 MB at 64 kbps.</summary>
 	private static readonly TimeSpan Piece = TimeSpan.FromMinutes(30);
 
@@ -93,6 +110,8 @@ public static class PhoneTests
 			return string.Join("\n", Tests.Select(t => $"test:{t.Key} — {t.Value.About}"));
 		if (!Tests.ContainsKey(name))
 			return $"no test {name}; test:list shows them";
+		// Remote tests start only once nothing is playing: they decode and encode flat out.
+		await GiveWayAsync(null, token);
 		return BookPath?.Invoke() is { } book ? await RunAsync(book, _ => { }, token, name) : "no downloaded book to test with";
 	}
 
@@ -184,6 +203,7 @@ public static class PhoneTests
 				var step = 10 * rate;
 				for (long done = 0; done < frames; done += step)
 				{
+					await GiveWayAsync(c.Say, c.Token);
 					var count = (int)Math.Min(step, frames - done);
 					var chunk = Read(source, count * source.Channels, out _);
 					if (chunk.Length == 0)
@@ -191,6 +211,7 @@ public static class PhoneTests
 					writer.Write(Mono(chunk, source.Channels, chunk.Length / source.Channels));
 				}
 			}
+			await GiveWayAsync(c.Say, c.Token);
 			var name = $"book-{book.Id}-{i:000}-of-{pieces:000}.m4a";
 			if (!await RemoteLog.UploadAsync(path, name))
 			{

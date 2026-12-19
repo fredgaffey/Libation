@@ -159,6 +159,9 @@ public static class BookServer
 		var left = end - start + 1;
 		while (left > 0)
 		{
+			// While a book plays, send slowly (1 MB a second) so reading the file never delays the player's reads.
+			if (PhoneTests.IsListening?.Invoke() == true)
+				await Task.Delay(1000);
 			var read = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, left)));
 			if (read == 0)
 				break;
