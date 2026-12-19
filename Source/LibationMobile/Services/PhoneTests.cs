@@ -81,6 +81,7 @@ public static class PhoneTests
 	{
 		["formats"] = ("decode, speed-up and encode speeds, and each smaller format's loss at 1× and 4×", c => Run(c.BookPath, c.Say, c.Token)),
 		["decode"] = ("how fast this phone decodes the book", c => Task.Run(() => DecodeOnly(c), c.Token)),
+		["books"] = ("uploads every downloaded book, shortest first, as AAC 64k mono in 30-minute pieces, on Wi-Fi only; carries on where it stopped", AllBooks),
 		["book"] = ("uploads a whole downloaded book (the one nearest 10 hours) as AAC 64k mono in 30-minute pieces, on Wi-Fi only", WholeBook),
 		["clip"] = ("uploads a minute of the book (from 10 min in, mono WAV, about 5 MB) for scoring on the Mac", Clip),
 	};
@@ -129,21 +130,53 @@ public static class PhoneTests
 			return;
 		}
 		var book = books.OrderBy(b => Math.Abs((b.Length - TimeSpan.FromHours(10)).TotalMinutes)).First();
-		c.Say($"Book: {book.Title} ({book.Id}), {book.Length.TotalHours:0.0} h");
+		using (StayAwake.Transfer())
+			await SendBook(c, book, []);
+	}
+
+	/// <summary>
+	/// Every downloaded book, shortest first, the same way as <see cref="WholeBook"/>. Pieces already sent are noted
+	/// on the phone (Samples/books-sent.txt), so running it again after an interruption carries on where it stopped.
+	/// </summary>
+	private static async Task AllBooks(Context c)
+	{
+		var books = (Books?.Invoke() ?? []).OrderBy(b => b.Length).ToList();
+		Directory.CreateDirectory(SamplesDirectory);
+		var notes = Path.Combine(SamplesDirectory, "books-sent.txt");
+		var sent = File.Exists(notes) ? File.ReadAllLines(notes).ToHashSet() : [];
+		c.Say($"Books: {books.Count} downloaded, {books.Sum(b => b.Length.TotalHours):0} h");
+		using var awake = StayAwake.Transfer();
+		foreach (var book in books)
+		{
+			if (!await SendBook(c, book, sent, notes))
+				return;
+		}
+		c.Say("Books: all sent");
+	}
+
+	/// <summary>One book as AAC 64k mono pieces of 30 minutes: false if it had to stop (mobile data, upload failed).</summary>
+	private static async Task<bool> SendBook(Context c, (string Id, string Title, string Path, TimeSpan Length) book, HashSet<string> sent, string? notes = null)
+	{
 		using var source = AudioBackend.OpenSource(book.Path);
 		var rate = source.SampleRate;
 		var pieces = (int)Math.Ceiling(source.Duration / Piece);
+		if (Enumerable.Range(0, pieces).All(i => sent.Contains($"{book.Id} {i}")))
+			return true;
+		c.Say($"Book: {book.Title} ({book.Id}), {book.Length.TotalHours:0.0} h, {pieces} pieces");
 		Directory.CreateDirectory(SamplesDirectory);
 		var path = Path.Combine(SamplesDirectory, "piece.m4a");
-		var sent = 0L;
+		var bytes = 0L;
 		for (var i = 0; i < pieces; i++)
 		{
 			c.Token.ThrowIfCancellationRequested();
+			if (sent.Contains($"{book.Id} {i}"))
+				continue;
 			if (MobileData.IsOnMobileData)
 			{
 				c.Say($"Book: stopped at piece {i + 1} of {pieces}: on mobile data. Run again on Wi-Fi to carry on.");
-				return;
+				return false;
 			}
+			source.Seek(TimeSpan.FromSeconds(i * Piece.TotalSeconds)); // pieces already sent are skipped
 			var frames = (long)Math.Min(Piece.TotalSeconds * rate, (source.Duration.TotalSeconds - i * Piece.TotalSeconds) * rate);
 			using (var writer = AudioEncoder.Platform!.Begin(path, rate, 64000))
 			{
@@ -162,14 +195,17 @@ public static class PhoneTests
 			if (!await RemoteLog.UploadAsync(path, name))
 			{
 				c.Say($"Book: piece {i + 1} of {pieces} failed to upload; stopped");
-				return;
+				return false;
 			}
-			sent += new FileInfo(path).Length;
-			if (i % 4 == 3 || i == pieces - 1)
-				c.Say($"Book: {i + 1} of {pieces} pieces sent, {sent / 1_000_000} MB");
+			sent.Add($"{book.Id} {i}");
+			if (notes is not null)
+				File.AppendAllLines(notes, [$"{book.Id} {i}"]);
+			bytes += new FileInfo(path).Length;
+			if (i % 8 == 7 || i == pieces - 1)
+				c.Say($"Book: {book.Id} {i + 1} of {pieces} pieces sent, {bytes / 1_000_000} MB");
 		}
 		File.Delete(path);
-		c.Say($"Book: all {pieces} pieces of {book.Id} sent");
+		return true;
 	}
 
 	private static void DecodeOnly(Context c)
