@@ -54,7 +54,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		Transcriber.Work = new AppleTranscriptionWork();
 		AudioBackend.Route = AppleAudioRoute.Describe;
 		AudioEncoder.Platform = new AppleAudioEncoder();
-		StayAwake.Platform = on => UIApplication.SharedApplication.BeginInvokeOnMainThread(() => UIApplication.SharedApplication.IdleTimerDisabled = on);
+		StayAwake.Platform = on => UIKit.UIApplication.SharedApplication.BeginInvokeOnMainThread(() => UIKit.UIApplication.SharedApplication.IdleTimerDisabled = on);
 		// Created at launch, so a download that finished while the app was closed is delivered.
 		FileTransfer.Platform = new AppleFileTransfer();
 		MobileData.Platform = new AppleNetworkState();
