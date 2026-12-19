@@ -36,7 +36,7 @@ async function route(request, env) {
 
   // iOS's installer fetches the manifest and the app itself without our headers: the secret is in the path instead.
   // The same secret path also has a page to install the app the first time, before it can update itself.
-  const ota = path.match(/^\/ota\/([A-Za-z0-9]+)(?:\/(manifest\.plist|app\.ipa|app\.apk))?$/);
+  const ota = path.match(/^\/ota\/([A-Za-z0-9]+)(?:\/((?:manifest|app)(?:-\d+)?\.(?:plist|ipa|apk)))?$/);
   if (ota && (method === "GET" || method === "HEAD")) {
     if (!sameSecret(ota[1], env.OTA_TOKEN)) return notFound();
     // What the phone's installer asks for, kept with the logs: an install that fails says nothing on the phone.
@@ -71,6 +71,9 @@ async function route(request, env) {
     const release = path.match(/^\/admin\/releases\/(ios|android)$/);
     if (method === "PUT" && release) return putRelease(env, release[1], request);
     if (method === "GET" && path === "/admin/install-link") return json({ url: `${url.origin}/ota/${env.OTA_TOKEN}` });
+    if (method === "GET" && path === "/admin/releases") return json(await listReleases(env, url.searchParams.get("platform") || "ios"));
+    if ((method === "PUT" || method === "DELETE") && path === "/admin/golden") return setGolden(env, url, method === "DELETE");
+    if (method === "PUT" && path === "/admin/release-info") return setReleaseInfo(env, url);
     if (method === "GET" && path === "/admin/commands")
       return json((await env.DB.prepare("SELECT * FROM commands ORDER BY id DESC LIMIT 100").all()).results);
     return json({ error: "not found" }, 404);
@@ -197,7 +200,58 @@ async function putRelease(env, platform, request) {
   await env.FILES.put(key, request.body, { httpMetadata: { contentType: platform === "ios" ? "application/octet-stream" : "application/vnd.android.package-archive" } });
   const info = { build, hash: request.headers.get("x-hash") ?? "", version: request.headers.get("x-version") ?? "", notes: request.headers.get("x-notes") ?? "", key, uploaded: new Date().toISOString(),
     bundleId: request.headers.get("x-bundle-id") ?? "", title: request.headers.get("x-title") ?? "Libation" };
+  await env.FILES.put(`releases/${platform}/${build}.json`, JSON.stringify(info), { httpMetadata: { contentType: "application/json" } });
   await env.FILES.put(`releases/${platform}.json`, JSON.stringify(info), { httpMetadata: { contentType: "application/json" } });
+  return json(info);
+}
+
+// ---- Every build is kept, so a phone can go back to any of them; golden ones are known to work.
+
+/** One build's details: what was saved when it was uploaded, or (builds from before that) what the file says. */
+async function releaseInfo(env, platform, build) {
+  const saved = await env.FILES.get(`releases/${platform}/${build}.json`);
+  if (saved) return JSON.parse(await saved.text());
+  const key = `releases/${platform}/${build}.${platform === "ios" ? "ipa" : "apk"}`;
+  const head = await env.FILES.head(key);
+  if (!head) return null;
+  const newest = await latest(env, platform);
+  return { build, hash: "", version: "", notes: "", key, uploaded: head.uploaded.toISOString(), bundleId: newest?.bundleId ?? "", title: newest?.title ?? "Libation" };
+}
+
+async function golden(env) {
+  const object = await env.FILES.get("releases/golden.json");
+  return object ? JSON.parse(await object.text()) : { ios: {}, android: {} };
+}
+
+/** Every kept build of a platform, newest first, with its golden note if it has one. */
+async function listReleases(env, platform) {
+  const listed = await env.FILES.list({ prefix: `releases/${platform}/`, limit: 1000 });
+  const builds = listed.objects.map((o) => o.key.match(/\/(\d+)\.(ipa|apk)$/)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => b - a);
+  const marks = (await golden(env))[platform] ?? {};
+  const infos = await Promise.all(builds.map((b) => releaseInfo(env, platform, b)));
+  return infos.filter(Boolean).map((info) => ({ ...info, golden: marks[info.build] ?? null }));
+}
+
+/** PUT /admin/golden?platform=ios&build=N&note=...  (DELETE to unmark). */
+async function setGolden(env, url, remove) {
+  const platform = url.searchParams.get("platform"), build = Number(url.searchParams.get("build"));
+  if ((platform !== "ios" && platform !== "android") || !build) return json({ error: "platform and build needed" }, 400);
+  if (!remove && !(await releaseInfo(env, platform, build))) return json({ error: "no such build" }, 404);
+  const marks = await golden(env);
+  marks[platform] ??= {};
+  if (remove) delete marks[platform][build];
+  else marks[platform][build] = url.searchParams.get("note") || "known good";
+  await env.FILES.put("releases/golden.json", JSON.stringify(marks), { httpMetadata: { contentType: "application/json" } });
+  return json(marks[platform]);
+}
+
+/** PUT /admin/release-info?platform=ios&build=N&hash=...&notes=...: fill in details of a build uploaded before they were kept. */
+async function setReleaseInfo(env, url) {
+  const platform = url.searchParams.get("platform"), build = Number(url.searchParams.get("build"));
+  const info = (platform === "ios" || platform === "android") && build ? await releaseInfo(env, platform, build) : null;
+  if (!info) return json({ error: "no such build" }, 404);
+  for (const field of ["hash", "notes"]) if (url.searchParams.has(field)) info[field] = url.searchParams.get(field);
+  await env.FILES.put(`releases/${platform}/${build}.json`, JSON.stringify(info), { httpMetadata: { contentType: "application/json" } });
   return json(info);
 }
 
@@ -223,8 +277,8 @@ async function updateInfo(env, url) {
  * The newest build's file. Answers HEAD, and byte ranges (206), as iOS's installer and Android's download manager
  * fetch in parts and give up on a server that sends the whole file each time.
  */
-async function releaseFile(env, platform, request) {
-  const info = await latest(env, platform);
+async function releaseFile(env, platform, request, build = null) {
+  const info = build ? await releaseInfo(env, platform, build) : await latest(env, platform);
   const head = info && await env.FILES.head(info.key);
   if (!head) return notFound();
   const type = head.httpMetadata?.contentType ?? "application/octet-stream";
@@ -248,17 +302,19 @@ async function releaseFile(env, platform, request) {
 
 /** What iOS reads to install the app over the air: where the .ipa is, and what it is. */
 async function otaFile(env, url, name, request) {
-  if (name === "app.ipa") return releaseFile(env, "ios", request);
-  if (name === "app.apk") return releaseFile(env, "android", request);
+  const parts = name.match(/^(manifest|app)(?:-(\d+))?\.(plist|ipa|apk)$/);
+  const build = parts?.[2] ? Number(parts[2]) : null;
+  if (parts?.[3] === "ipa") return releaseFile(env, "ios", request, build);
+  if (parts?.[3] === "apk") return releaseFile(env, "android", request, build);
   if (name === "") return installPage(env, url);
-  const info = await latest(env, "ios");
+  const info = build ? await releaseInfo(env, "ios", build) : await latest(env, "ios");
   if (!info) return notFound();
   const escape = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>items</key><array><dict>
 <key>assets</key><array><dict><key>kind</key><string>software-package</string>
-<key>url</key><string>${escape(`${url.origin}/ota/${env.OTA_TOKEN}/app.ipa?build=${info.build}`)}</string></dict></array>
+<key>url</key><string>${escape(`${url.origin}/ota/${env.OTA_TOKEN}/app-${info.build}.ipa`)}</string></dict></array>
 <key>metadata</key><dict><key>bundle-identifier</key><string>${escape(info.bundleId)}</string>
 <key>bundle-version</key><string>${escape(String(info.build))}</string><key>kind</key><string>software</string>
 <key>title</key><string>${escape(info.title)}</string></dict>
@@ -266,18 +322,31 @@ async function otaFile(env, url, name, request) {
   return new Response(plist, { headers: { "content-type": "text/xml" } });
 }
 
-/** Links to install each app's newest build: iOS through Apple's installer, Android as a download. */
+/**
+ * Links to install the newest build, the golden ones (known to work) and the last few, so a phone can go back if a
+ * build does not work: iOS through Apple's installer, Android as a download. Works in Safari when the app will not.
+ */
 async function installPage(env, url) {
-  const [ios, android] = await Promise.all([latest(env, "ios"), latest(env, "android")]);
   const base = `${url.origin}/ota/${env.OTA_TOKEN}`;
-  const iosLink = `itms-services://?action=download-manifest&url=${encodeURIComponent(`${base}/manifest.plist`)}`;
-  const row = (info, href, label) => info
-    ? `<p><a href="${href}">${label}</a><br><small>${info.hash || "build " + info.build} · ${info.uploaded.slice(0, 16).replace("T", " ")} UTC</small></p>`
-    : `<p>${label}: nothing published</p>`;
+  const escape = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const link = (platform, build) => platform === "ios"
+    ? `itms-services://?action=download-manifest&url=${encodeURIComponent(`${base}/manifest-${build}.plist`)}`
+    : `${base}/app-${build}.apk`;
+  const row = (platform, info, big) => `<p><a class="${big ? "big" : ""}" href="${link(platform, info.build)}">${big ? (platform === "ios" ? "Install newest on iPhone" : "Download newest for Android") : "Install " + escape(info.hash || "build " + info.build)}</a>`
+    + `<br><small>${escape(info.hash || "build " + info.build)} · build ${info.build} · ${info.uploaded.slice(0, 16).replace("T", " ")} UTC${info.golden ? ` · <b>golden</b>: ${escape(info.golden)}` : ""}${info.notes ? " · " + escape(info.notes) : ""}</small></p>`;
+  const section = async (platform, title) => {
+    const all = await listReleases(env, platform);
+    if (all.length === 0) return `<h2>${title}</h2><p>nothing published</p>`;
+    const goldens = all.filter((r) => r.golden);
+    const recent = all.slice(1, 6);
+    return `<h2>${title}</h2>${row(platform, all[0], true)}`
+      + (goldens.length ? `<h3>Golden (known to work)</h3>${goldens.map((r) => row(platform, r)).join("")}` : "")
+      + (recent.length ? `<h3>Earlier builds</h3>${recent.map((r) => row(platform, r)).join("")}` : "");
+  };
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>Install</title>
-<style>body{font:17px system-ui;margin:40px 20px;max-width:420px}a{display:inline-block;padding:12px 18px;border-radius:10px;background:#222;color:#fff;text-decoration:none}small{color:#777}</style>
-${row(ios, iosLink, "Install on iPhone")}${row(android, `${base}/app.apk`, "Download for Android")}`;
+<style>body{font:17px system-ui;margin:32px 16px;max-width:460px}a{display:inline-block;padding:8px 14px;border-radius:9px;background:#444;color:#fff;text-decoration:none}a.big{padding:12px 18px;background:#222}small{color:#777}h3{margin:22px 0 4px;font-size:15px;color:#555}</style>
+${await section("ios", "iPhone")}${await section("android", "Android")}`;
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
