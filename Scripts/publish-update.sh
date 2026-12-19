@@ -7,13 +7,18 @@
 #   Scripts/publish-update.sh "what changed" android    Pixel only
 #
 # Uploads about 75 MB per app: run it on proper Wi-Fi, not a phone's hotspot.
+#
+#   LIBATION_QUICK=1       iOS build without LLVM (MtouchUseLlvm=false): still fully AOT, no interpreter, about 3x faster to
+#                          build (measured 313 s -> 111 s) but slower generated code. Use for dev builds, not release builds.
+#   LIBATION_NO_UPLOAD=1   build and check signatures only; contacts nothing and needs no admin key.
 set -euo pipefail
 cd "$(dirname "$0")/../Source"
 
 NOTES=${1:-}
 WHICH=${2:-both}
 BASE=${SPEECHWARP_URL:-https://speechwarp.pebnum.com}
-KEY=$(cat "$HOME/.config/speechwarp/admin-key")
+KEY=""; [[ -n ${LIBATION_NO_UPLOAD:-} ]] || KEY=$(cat "$HOME/.config/speechwarp/admin-key")
+EXTRA=(); [[ -n ${LIBATION_QUICK:-} ]] && EXTRA+=(-p:MtouchUseLlvm=false)
 BUILD=$(( ($(date +%s) - 1767225600) / 60 ))
 export DOTNET_ROOT=$HOME/.dotnet PATH=$HOME/.dotnet:$PATH
 export ANDROID_HOME=$HOME/Library/Android/sdk
@@ -28,6 +33,7 @@ trap 'rm -rf "$OUT"' EXIT
 # of itself and shows it in Settings, so it is plain which build a phone has. The build number stays, for iOS and
 # Android to compare.
 upload() { # platform file version bundle-id hash
+  [[ -n ${LIBATION_NO_UPLOAD:-} ]] && { echo "LIBATION_NO_UPLOAD: not uploading $1 $5"; return; }
   echo "Uploading $1 $5, $(du -h "$2" | cut -f1), while going on"
   ( curl -4 -sf -X PUT "$BASE/admin/releases/$1" -H "Authorization: Bearer $KEY" \
       -H "x-build: $BUILD" -H "x-version: $3" -H "x-bundle-id: $4" -H "x-title: Libation" -H "x-notes: $NOTES" -H "x-hash: $5" \
@@ -39,7 +45,7 @@ if [[ $WHICH == both || $WHICH == ios ]]; then
   echo "== Building for iPhone, build $BUILD (about 10 minutes)"
   # The extensions get this build's number too, which iOS checks against the app's (about 10 seconds).
   LIBATION_TEAM=8MRYU2W3TU LIBATION_BUILD=$BUILD LIBATION_DEVICE_ONLY=1 LibationMobile.iOS/Widget/build-widget.sh 2>&1 | grep -E "error:" | grep -v "exit code 0" || true
-  dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore 2>&1 \
+  dotnet build LibationMobile.iOS/LibationMobile.iOS.csproj -c Release -r ios-arm64 -p:ValidateXcodeVersion=false -p:ApplicationVersion=$BUILD --no-restore ${EXTRA[@]+"${EXTRA[@]}"} 2>&1 \
     | grep -E " error |Build succeeded" | sort -u
   APP=LibationMobile.iOS/bin/Release/net10.0-ios/ios-arm64/LibationMobile.iOS.app
   # iOS refuses the whole app if any part's signature is broken, and says nothing: check every part first.
@@ -64,5 +70,6 @@ if [[ $WHICH == both || $WHICH == android ]]; then
 fi
 
 wait
-echo "Published build $BUILD. Phones offer it the next time the app opens, or within 5 minutes while it is open."
+[[ -z ${LIBATION_NO_UPLOAD:-} ]] || { echo "Built build $BUILD, nothing uploaded."; exit 0; }
+echo "Published build $BUILD.Phones offer it the next time the app opens, or within 5 minutes while it is open."
 echo "To have them look now:  Server/speechwarp/sw cmd '*' update"
