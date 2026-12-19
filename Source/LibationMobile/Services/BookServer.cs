@@ -120,7 +120,8 @@ public static class BookServer
 			if (found >= 0)
 			{
 				var book = books[found];
-				await SendFileAsync(request, response, book.Path);
+				using (StayAwake.Transfer())
+					await SendFileAsync(request, response, book.Path);
 				Console.WriteLine($"Book server: sent {book.Id} to {request.RemoteEndPoint}");
 				return;
 			}
