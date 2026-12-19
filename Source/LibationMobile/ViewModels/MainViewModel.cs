@@ -704,7 +704,16 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		update = info;
 		UpdateText = $"Update ready ({info.Hash ?? "build " + info.Build}) · tap to install"
 			+ (string.IsNullOrEmpty(info.Notes) ? "" : $"\n{info.Notes}");
+		// Straight to the system's install question (iOS allows no fewer than that one tap), once per build, while the
+		// app is in front and nothing plays: installing restarts the app. If playing, the next check (5 min) asks.
+		if (info.Build != autoPrompted && RemoteLog.IsInForeground && NowPlaying?.IsPlaying != true)
+		{
+			autoPrompted = info.Build;
+			_ = RemoteLog.PromptInstallAsync(info);
+		}
 	}
+
+	private long autoPrompted;
 
 	[RelayCommand]
 	private async Task InstallUpdate()
