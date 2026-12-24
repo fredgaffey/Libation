@@ -47,7 +47,7 @@ public partial class NowPlayingViewModel
 		var chapter = CurrentChapter;
 		draft = new FeedbackNote(Guid.NewGuid().ToString("N")[..12], DateTimeOffset.Now, Book.Id, Book.Title, Path.GetFileName(Book.Path),
 			PlayingVoiceId ?? Book.Narrator, at.TotalSeconds, chapter?.Title, chapter is null ? null : Math.Max(0, (at - chapter.StartOffset).TotalSeconds),
-			Speed, "");
+			Speed, "") { Page = PdfSpot?.Printed, PdfPage = PdfSpot?.PdfPage, PagePosition = PdfSpot?.Fraction };
 		FeedbackText = "";
 		FeedbackPlace = PlaceText(draft);
 		playAfterFeedback = IsPlaying;
@@ -111,6 +111,8 @@ public partial class NowPlayingViewModel
 	private static string PlaceText(FeedbackNote n)
 	{
 		var at = FormatTime(TimeSpan.FromSeconds(n.Position));
+		if (n.Page is { } page && page >= 1)
+			at += $" · page {page}";
 		return n.Chapter is { } chapter ? $"{at} · {chapter} · {n.Speed:0.#}×" : $"{at} · {n.Speed:0.#}×";
 	}
 }

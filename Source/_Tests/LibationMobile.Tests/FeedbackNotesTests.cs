@@ -50,7 +50,7 @@ public class FeedbackNotesTests
 		var line = FeedbackNotes.LineFor("add", Note("a", 1234.56, "Say \"gyro\" more slowly"));
 		using var json = JsonDocument.Parse(line);
 		var root = json.RootElement;
-		CollectionAssert.AreEqual(new[] { "Action", "Id", "At", "BookId", "Title", "File", "Voice", "Position", "Chapter", "ChapterSeconds", "Speed", "Text", "Edited" },
+		CollectionAssert.AreEqual(new[] { "Action", "Id", "At", "BookId", "Title", "File", "Voice", "Position", "Chapter", "ChapterSeconds", "Page", "PdfPage", "PagePosition", "Speed", "Text", "Edited" },
 			root.EnumerateObject().Select(p => p.Name).ToArray());
 		Assert.AreEqual("add", root.GetProperty("Action").GetString());
 		Assert.AreEqual(1234.6, root.GetProperty("Position").GetDouble());

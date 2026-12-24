@@ -653,6 +653,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			// The companion PDF, its marks placed on this voice's chapters.
 			if (remoteBooks.CompanionFor(asin, player.Chapters) is { } companion)
 				player.SetCompanion(companion.PdfPath, companion.Marks);
+			player.SetPageCounter(remoteBooks.PageCounterFor(asin, player.Duration.TotalSeconds));
 		}
 		Show();
 		async Task RefreshAsync()
@@ -1321,7 +1322,15 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				else
 					await OpenBookCommand.ExecuteAsync(tapped);
 				Console.WriteLine($"LIBATION_TEST tapbook: voice list open {IsVoicePickerOpen}: {string.Join(", ", VoicePickerRows.Select(r => r.IsCurrent ? r.Name + " (current)" : r.Name))}");
-				if (parts.Length > 3)
+				if (parts.Length > 3 && parts[3] == "pdf")
+				{
+					// Let it play a few seconds, show the counter, then open the PDF.
+					await Task.Delay(7000);
+					Console.WriteLine($"LIBATION_TEST tapbook: counter {NowPlaying?.HasPageCounter} '{NowPlaying?.PageCounterText}' at {NowPlaying?.Position}");
+					if (parts.Length > 4)
+						NowPlaying?.OpenCompanionCommand.Execute(null);
+				}
+				else if (parts.Length > 3)
 				{
 					await Task.Delay(3000);
 					if (VoicePickerRows.FirstOrDefault(r => r.Id == parts[3]) is { } pick)

@@ -46,6 +46,9 @@ public sealed class AppleCompanionViewer : ICompanionViewer
 		private NSTimer? timer;
 		private bool following = true;
 		private int shownMark = -2;
+		/// <summary>The soft highlight on the line being read, when the marks have lines; and where it is.</summary>
+		private PdfAnnotation? highlight;
+		private PageSpot? highlighted;
 
 		public override void ViewDidLoad()
 		{
@@ -189,6 +192,35 @@ public sealed class AppleCompanionViewer : ICompanionViewer
 				GoTo(session.Marks[at], animated: shownMark >= 0);
 				shownMark = at;
 			}
+			Highlight(session.LineAt?.Invoke(session.Position()));
+		}
+
+		/// <summary>A pale band over the line being read, moved as the audio moves on. Drawn whether following or not.</summary>
+		private void Highlight(PageSpot? spot)
+		{
+			if (spot is not { LineTop: { } top, LineBottom: { } bottom } || pdf.Document is not { } document)
+			{
+				if (highlight is not null)
+				{
+					highlight.Page?.RemoveAnnotation(highlight);
+					highlight = null;
+					highlighted = null;
+				}
+				return;
+			}
+			if (highlighted is { } was && was.PdfPage == spot.PdfPage && was.LineTop == top && was.LineBottom == bottom)
+				return;
+			if (document.GetPage(Math.Clamp(spot.PdfPage - 1, 0, (int)document.PageCount - 1)) is not { } page)
+				return;
+			highlight?.Page?.RemoveAnnotation(highlight);
+			var box = page.GetBoundsForBox(PdfDisplayBox.Crop);
+			var bounds = new CGRect(box.X, box.Y + box.Height * (1 - bottom), box.Width, Math.Max(1, box.Height * (bottom - top)));
+			highlight = new PdfAnnotation(bounds, PdfAnnotationSubtype.Highlight.GetConstant()!, null)
+			{
+				Color = UIColor.SystemYellow.ColorWithAlpha(0.28f),
+			};
+			page.AddAnnotation(highlight);
+			highlighted = spot;
 		}
 
 		private void GoTo(CompanionMark mark, bool animated)
@@ -204,20 +236,23 @@ public sealed class AppleCompanionViewer : ICompanionViewer
 			void Move()
 			{
 				pdf.GoToDestination(destination);
-				// GoTo puts the place at the very top, under the status bar: bring it down below the bar, and a mark inside
-				// a page a little further, so the lines just before it stay in view. A whole page (y 0) sits just below the bar.
-				if (Scroller(pdf) is { } scroller)
+				// GoTo leaves the place at the very top, under the status bar, and PDFKit may finish moving only after this
+				// returns: then put the place just below the bar (a mark inside a page a little further down, so the lines
+				// before it stay in view), measured from where the page really is on screen.
+				CoreFoundation.DispatchQueue.MainQueue.DispatchAsync(() =>
 				{
-					var top = View!.SafeAreaInsets.Top;
+					if (Scroller(pdf) is not { } scroller)
+						return;
+					var top = View!.SafeAreaInsets.Top + 46;    // below the close button too
 					var lead = mark.Y > 0 ? (pdf.Bounds.Height - top) * MARK_FROM_TOP : 0;
-					var y = Math.Max(-scroller.AdjustedContentInset.Top, scroller.ContentOffset.Y - top - lead);
-					scroller.ContentOffset = new CGPoint(scroller.ContentOffset.X, y);
-				}
+					var onScreen = pdf.ConvertPointFromPage(destination.Point, page);
+					// PDFView's own coordinates run from the bottom when its document view is not flipped: take the top-down y.
+					var fromTop = pdf.ConvertPointToView(onScreen, View).Y;
+					var y = Math.Max(-scroller.AdjustedContentInset.Top, scroller.ContentOffset.Y + (fromTop - top - lead));
+					scroller.SetContentOffset(new CGPoint(scroller.ContentOffset.X, y), animated);
+				});
 			}
-			if (animated)
-				UIView.Animate(0.35, Move);
-			else
-				Move();
+			Move();
 		}
 
 		/// <summary>PDFKit's own scroll view, inside the PDF view.</summary>

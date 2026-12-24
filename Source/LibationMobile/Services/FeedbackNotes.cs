@@ -21,11 +21,14 @@ namespace LibationMobile.Services;
 /// <param name="Speed">The speed then: at 3.5 to 6x the passage meant is usually a little before the position.</param>
 /// <param name="Edited">When the text was last changed, if it was.</param>
 public record FeedbackNote(string Id, DateTimeOffset At, string BookId, string? Title, string? File, string? Voice,
-	double Position, string? Chapter, double? ChapterSeconds, double Speed, string Text, DateTimeOffset? Edited = null);
+	double Position, string? Chapter, double? ChapterSeconds, double Speed, string Text, DateTimeOffset? Edited = null,
+	int? Page = null, int? PdfPage = null, double? PagePosition = null);
 
 /// <summary>A note as it is sent: what happened to it ("add", "edit", "delete"), then the note.</summary>
+/// <param name="Page">The printed page number then (the PDF page less the front matter), when the book's companion has page marks.</param>
+/// <param name="PagePosition">How far down that page, 0 the top, 1 the bottom.</param>
 public record FeedbackLine(string Action, string Id, DateTimeOffset At, string BookId, string? Title, string? File, string? Voice,
-	double Position, string? Chapter, double? ChapterSeconds, double Speed, string Text, DateTimeOffset? Edited);
+	double Position, string? Chapter, double? ChapterSeconds, int? Page, int? PdfPage, double? PagePosition, double Speed, string Text, DateTimeOffset? Edited);
 
 /// <summary>
 /// The notes, kept on the phone in feedback.json first, so nothing is lost offline, then each add, edit and delete
@@ -174,7 +177,7 @@ public class FeedbackNotes(string dataDirectory)
 
 	internal static string LineFor(string action, FeedbackNote n)
 		=> JsonSerializer.Serialize(new FeedbackLine(action, n.Id, n.At, n.BookId, n.Title, n.File, n.Voice, Math.Round(n.Position, 1), n.Chapter,
-			n.ChapterSeconds is { } s ? Math.Round(s, 1) : null, n.Speed, n.Text, n.Edited), FeedbackJsonContext.Default.FeedbackLine);
+			n.ChapterSeconds is { } s ? Math.Round(s, 1) : null, n.Page, n.PdfPage, n.PagePosition is { } f ? Math.Round(f, 2) : null, n.Speed, n.Text, n.Edited), FeedbackJsonContext.Default.FeedbackLine);
 
 	/// <summary>Into the outbox (time sent, a space, the line), then to the server at once if it can be reached.</summary>
 	private void Send(string action, FeedbackNote note)

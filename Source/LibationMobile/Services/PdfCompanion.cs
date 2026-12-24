@@ -105,8 +105,9 @@ public sealed class CompanionMarks
 /// <param name="IsPlaying">Whether it is playing, for the play button.</param>
 /// <param name="PlayPause">The play button.</param>
 /// <param name="Seek">Jump the audio to a time (tapping a mark's label goes back to its start).</param>
+/// <param name="LineAt">The line being read at a time, for a soft highlight: when the marks have lines. Null otherwise.</param>
 public record CompanionSession(string PdfPath, string Title, IReadOnlyList<CompanionMark> Marks,
-	Func<double> Position, Func<bool> IsPlaying, Action PlayPause, Action<double> Seek);
+	Func<double> Position, Func<bool> IsPlaying, Action PlayPause, Action<double> Seek, Func<double, PageSpot?>? LineAt = null);
 
 /// <summary>Shows a PDF that follows the audio, with a small play control over it.</summary>
 public interface ICompanionViewer

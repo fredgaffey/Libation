@@ -695,8 +695,8 @@ public class RemoteBooks
 			var pdf = Path.Combine(e.Folder, "companion.pdf");
 			var source = Path.Combine(e.Folder, "companion-source.txt");
 			var marksPartial = Path.Combine(e.Folder, "companion-marks.json.partial");
-			File.Delete(marksPartial);
-			await BookDownloader.DownloadFileAsync(new Uri(new Uri(e.Source), companion.Marks).ToString(), marksPartial, _ => { }, CancellationToken.None, USER_AGENT);
+			// Fetched fresh every time (the phone's web cache could otherwise hand back the old marks under the same name).
+			File.WriteAllText(marksPartial, await GetFreshAsync(new Uri(new Uri(e.Source), companion.Marks)));
 			BookMarks.Parse(File.ReadAllText(marksPartial));    // a broken file never replaces a good one
 			if (!File.Exists(pdf) || !File.Exists(source) || File.ReadAllText(source) != companion.Pdf)
 			{
@@ -738,6 +738,21 @@ public class RemoteBooks
 		catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
 		{
 			Console.WriteLine($"Remote book {e.Manifest.Id}: companion marks could not be read: {ex.Message}");
+			return null;
+		}
+	}
+
+	/// <summary>The page counter for the voice playing, or null if the companion's marks have no pages for it.</summary>
+	public PageCounter? PageCounterFor(string asin, double bookSeconds)
+	{
+		if (Find(asin) is not { } e || !File.Exists(Path.Combine(e.Folder, "companion-marks.json")))
+			return null;
+		try
+		{
+			return BookMarks.Parse(File.ReadAllText(Path.Combine(e.Folder, "companion-marks.json"))).Counter(e.VoiceOf(e.Playing), bookSeconds);
+		}
+		catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+		{
 			return null;
 		}
 	}
@@ -946,7 +961,7 @@ public class RemoteBooks
 	{
 		try
 		{
-			var json = await Http.GetStringAsync(e.Source);
+			var json = await GetFreshAsync(new Uri(e.Source));
 			var manifest = RemoteBookManifest.Parse(json);
 			if (manifest.Id != e.Manifest.Id)
 				throw new InvalidDataException("book.json now has another id");
@@ -970,6 +985,17 @@ public class RemoteBooks
 			Console.WriteLine($"Remote book {e.Manifest.Id}: book.json could not be read again: {Redact(e, ex.Message)}");
 		}
 		e.ManifestRead = DateTimeOffset.UtcNow;
+	}
+
+	/// <summary>A small file from the server, never from a cache: book.m4b.json and the marks change under the same name.</summary>
+	private static async Task<string> GetFreshAsync(Uri url)
+	{
+		using var request = new HttpRequestMessage(HttpMethod.Get, url);
+		request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
+		request.Headers.UserAgent.ParseAdd(USER_AGENT);
+		using var response = await Http.SendAsync(request);
+		response.EnsureSuccessStatusCode();
+		return await response.Content.ReadAsStringAsync();
 	}
 
 	/// <summary>An error's text with the book's address taken out: it may hold a secret, and logs go to the server.</summary>
@@ -1302,6 +1328,20 @@ public sealed class BookMarks
 	private readonly List<(string Key, List<(int Page, double At, string? Title)> Figures)> chapters = [];
 	private readonly Dictionary<string, List<(double Seconds, int Page)>> voices = new();
 	private readonly Dictionary<int, string> pageTitles = new();
+	private readonly Dictionary<string, List<(double Seconds, int Page, double Top, double Bottom)>> lines = new();
+
+	/// <summary>"pages": the PDF's pages; "front": pages before printed page 1; "printed": the numbered pages.</summary>
+	public int? Pages { get; private set; }
+	public int Front { get; private set; }
+	public int? Printed { get; private set; }
+
+	/// <summary>The page counter for a voice, or null if the marks have no pages for it.</summary>
+	public PageCounter? Counter(string? voice, double endSeconds)
+	{
+		var counter = new PageCounter(voice is not null && lines.TryGetValue(voice, out var l) ? l : null,
+			voice is not null && voices.TryGetValue(voice, out var v) ? v : null, endSeconds, Front, Printed ?? (Pages is { } p ? p - Front : null));
+		return counter.IsEmpty ? null : counter;
+	}
 
 	public static BookMarks Parse(string json)
 	{
@@ -1310,6 +1350,25 @@ public sealed class BookMarks
 		if (root.ValueKind != JsonValueKind.Object)
 			throw new InvalidDataException("The marks file is not a JSON object.");
 		var marks = new BookMarks();
+		static int? Int(JsonElement root, string name) => root.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : null;
+		marks.Pages = Int(root, "pages");
+		marks.Front = Int(root, "front") ?? 0;
+		marks.Printed = Int(root, "printed");
+		if (root.TryGetProperty("lines", out var ls) && ls.ValueKind == JsonValueKind.Object)
+			foreach (var v in ls.EnumerateObject())
+			{
+				if (v.Value.ValueKind != JsonValueKind.Array)
+					continue;
+				var list = new List<(double, int, double, double)>();
+				foreach (var e in v.Value.EnumerateArray())
+					if (e.ValueKind == JsonValueKind.Array && e.GetArrayLength() >= 4 && e[0].ValueKind == JsonValueKind.Number && e[1].TryGetInt32(out var page) && page >= 1
+						&& e[2].ValueKind == JsonValueKind.Number && e[3].ValueKind == JsonValueKind.Number)
+					{
+						var top = Math.Clamp(e[2].GetDouble(), 0, 1);
+						list.Add((e[0].GetDouble(), page, top, Math.Clamp(e[3].GetDouble(), top, 1)));
+					}
+				marks.lines[v.Name] = list.OrderBy(x => x.Item1).ToList();
+			}
 		if (root.TryGetProperty("chapters", out var cs) && cs.ValueKind == JsonValueKind.Array)
 			foreach (var c in cs.EnumerateArray())
 			{
@@ -1345,6 +1404,9 @@ public sealed class BookMarks
 	/// <summary>The marks in time order for a voice, on its file's chapters.</summary>
 	public IReadOnlyList<CompanionMark> Place(string? voice, IReadOnlyList<Mpeg4Lib.Chapter> fileChapters)
 	{
+		// Lines: the viewer turns the page when the first line of the next page is reached.
+		if (voice is not null && lines.TryGetValue(voice, out var read) && read.Count > 0)
+			return new PageCounter(read, null, 0, Front, null).PageTurns();
 		if (voice is not null && voices.TryGetValue(voice, out var exact) && exact.Count > 0)
 			return exact.Select(x => new CompanionMark(x.Seconds, x.Page, 0, pageTitles.GetValueOrDefault(x.Page))).ToList();
 		var byKey = new Dictionary<string, Mpeg4Lib.Chapter>();

@@ -156,6 +156,15 @@
 					<PathIcon Grid.Column="1" Data="{StaticResource IconChapters}" Width="20" Height="20" Foreground="{StaticResource Lamp}" VerticalAlignment="Center" />
 				</Grid>
 			</Button>
+			<!-- The page the audio is on in the companion PDF, and how far down it; tap to open the PDF there. -->
+			<Button Classes="row" Background="Transparent" Padding="0,2,0,2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+				IsVisible="{Binding HasPageCounter}" Command="{Binding OpenCompanionCommand}">
+				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+					<TextBlock Text="{Binding PageCounterText}" FontSize="12" Foreground="{StaticResource Dust}" VerticalAlignment="Center" />
+					<ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding PageFraction}" Height="3" MinHeight="3" VerticalAlignment="Center"
+						Foreground="{StaticResource Lamp}" Background="{StaticResource Hairline}" />
+				</Grid>
+			</Button>
 			<!-- What just happened: a bookmark added, or the position moved to match another device. -->
 			<Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasStatus}" Margin="0,4,0,0">
 				<TextBlock Classes="muted" Text="{Binding StatusMessage}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
