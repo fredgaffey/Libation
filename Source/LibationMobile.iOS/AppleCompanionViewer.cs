@@ -199,17 +199,35 @@ public sealed class AppleCompanionViewer : ICompanionViewer
 			if (page is null)
 				return;
 			var box = page.GetBoundsForBox(PdfDisplayBox.Crop);
-			// PDF page space has its origin at the bottom left; y in the marks is from the top. Aim a little above the
-			// mark, so it sits MARK_FROM_TOP down the screen.
-			// The PDF runs under the status bar: measure from the bottom of it.
-			var scale = Math.Max(0.01, pdf.ScaleFactor);
-			var visible = (pdf.Bounds.Height - View!.SafeAreaInsets.Top) / scale;
-			var y = box.Y + box.Height * (1 - mark.Y) + visible * MARK_FROM_TOP + View.SafeAreaInsets.Top / scale;
-			var destination = new PdfDestination(page, new CGPoint(box.X, Math.Min(y, box.Y + box.Height)));
-			if (animated)
-				UIView.Animate(0.35, () => pdf.GoToDestination(destination));
-			else
+			// PDF page space has its origin at the bottom left; y in the marks is from the top.
+			var destination = new PdfDestination(page, new CGPoint(box.X, box.Y + box.Height * (1 - mark.Y)));
+			void Move()
+			{
 				pdf.GoToDestination(destination);
+				// GoTo puts the place at the very top, under the status bar: bring it down below the bar, and a mark inside
+				// a page a little further, so the lines just before it stay in view. A whole page (y 0) sits just below the bar.
+				if (Scroller(pdf) is { } scroller)
+				{
+					var top = View!.SafeAreaInsets.Top;
+					var lead = mark.Y > 0 ? (pdf.Bounds.Height - top) * MARK_FROM_TOP : 0;
+					var y = Math.Max(-scroller.AdjustedContentInset.Top, scroller.ContentOffset.Y - top - lead);
+					scroller.ContentOffset = new CGPoint(scroller.ContentOffset.X, y);
+				}
+			}
+			if (animated)
+				UIView.Animate(0.35, Move);
+			else
+				Move();
 		}
+
+		/// <summary>PDFKit's own scroll view, inside the PDF view.</summary>
+		private static UIScrollView? Scroller(UIView view)
+		{
+			foreach (var child in view.Subviews)
+				if ((child as UIScrollView ?? Scroller(child)) is { } found)
+					return found;
+			return null;
+		}
+
 	}
 }

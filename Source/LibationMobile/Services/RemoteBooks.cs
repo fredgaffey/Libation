@@ -38,6 +38,12 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 	/// <summary>A whole-book file's recordings, by voice id: each is another voice of the same book.</summary>
 	public IReadOnlyDictionary<string, RemoteChapter> Files { get; init; } = new Dictionary<string, RemoteChapter>();
 
+	/// <summary>book.m4b.json's "cover": a picture beside it. Optional.</summary>
+	public string? Cover { get; init; }
+
+	/// <summary>book.m4b.json's "companion": {"pdf","marks"}, files beside it (docs/features/pdf-companion.md). Optional.</summary>
+	public (string Pdf, string Marks)? Companion { get; init; }
+
 	/// <summary>A voice id as a name in the menu: "bm_george" is George.</summary>
 	public static string VoiceName(string id) => id switch
 	{
@@ -88,7 +94,12 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 				.ToList();
 			return new RemoteBookManifest(id, title, Text(root, "author"), Text(root, "narrator"),
 				Number(root, "seconds") ?? listed.FirstOrDefault().Chapter?.Seconds ?? 0, listed.Take(1).Select(f => f.Chapter).ToList())
-			{ IsSingleFile = true, Files = listed.ToDictionary(f => f.Voice, f => f.Chapter) };
+			{
+				IsSingleFile = true,
+				Files = listed.ToDictionary(f => f.Voice, f => f.Chapter),
+				Cover = Text(root, "cover"),
+				Companion = root.TryGetProperty("companion", out var companion) && Text(companion, "pdf") is { } pdf && Text(companion, "marks") is { } marks ? (pdf, marks) : null,
+			};
 		}
 		var chapters = new List<RemoteChapter>();
 		if (root.TryGetProperty("chapters", out var list) && list.ValueKind == JsonValueKind.Array)
@@ -220,7 +231,8 @@ public class RemoteBooks
 	}
 
 	/// <summary>The book's own files in its folder, beside the chapters.</summary>
-	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt"];
+	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt",
+		"companion.pdf", "companion-marks.json", "companion-source.txt"];
 
 	public static bool Owns(string asin) => asin.StartsWith(ASIN_PREFIX, StringComparison.Ordinal);
 
@@ -229,7 +241,8 @@ public class RemoteBooks
 	{
 		lock (locker)
 			return books.Values.Select(e => new CatalogBook(ASIN_PREFIX + e.Manifest.Id, e.Manifest.Title, null, e.Manifest.Author ?? "",
-				e.Manifest.Narrator, (int)Math.Round(e.Manifest.Seconds / 60), null, e.Added)).ToList();
+				e.Manifest.Narrator, (int)Math.Round(e.Manifest.Seconds / 60),
+				e.Manifest.Cover is { } cover ? new Uri(new Uri(e.Source), cover).ToString() : null, e.Added)).ToList();
 	}
 
 	/// <summary>Chapters on the phone, and how many there are.</summary>
@@ -468,6 +481,64 @@ public class RemoteBooks
 	/// <summary>Where the whole-book file being played is, to tell when another voice has taken over.</summary>
 	public string? PlayingPath(string asin)
 		=> Find(asin) is { } e && e.Playing is { IsSingleFile: true, Chapters: [var f] } ? ChapterPath(e, f) : null;
+
+	/// <summary>
+	/// Fetch the book's companion PDF and marks if book.m4b.json names them (companion.pdf, companion-marks.json beside
+	/// the book): the PDF once per file name, the marks every time, as they get corrected. Failures are logged; the book
+	/// plays without.
+	/// </summary>
+	public async Task FetchCompanionAsync(string asin)
+	{
+		if (Find(asin) is not { } e || e.Manifest.Companion is not { } companion)
+			return;
+		try
+		{
+			var pdf = Path.Combine(e.Folder, "companion.pdf");
+			var source = Path.Combine(e.Folder, "companion-source.txt");
+			var marksPartial = Path.Combine(e.Folder, "companion-marks.json.partial");
+			File.Delete(marksPartial);
+			await BookDownloader.DownloadFileAsync(new Uri(new Uri(e.Source), companion.Marks).ToString(), marksPartial, _ => { }, CancellationToken.None, USER_AGENT);
+			BookMarks.Parse(File.ReadAllText(marksPartial));    // a broken file never replaces a good one
+			if (!File.Exists(pdf) || !File.Exists(source) || File.ReadAllText(source) != companion.Pdf)
+			{
+				var pdfPartial = pdf + ".partial";
+				File.Delete(pdfPartial);
+				await BookDownloader.DownloadFileAsync(new Uri(new Uri(e.Source), companion.Pdf).ToString(), pdfPartial, _ => { }, CancellationToken.None, USER_AGENT);
+				File.Move(pdfPartial, pdf, overwrite: true);
+				File.WriteAllText(source, companion.Pdf);
+			}
+			File.Move(marksPartial, Path.Combine(e.Folder, "companion-marks.json"), overwrite: true);
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"Remote book {e.Manifest.Id}: companion could not be fetched: {Redact(e, ex.Message)}");
+		}
+	}
+
+	/// <summary>
+	/// The companion PDF and its marks for the voice playing, placed on <paramref name="chapters"/> (the file's own):
+	/// the voice's exact times if the marks file has them, else each figure at its fraction through the chapter of the
+	/// same title. Null if the book has no companion on the phone.
+	/// </summary>
+	public (string PdfPath, IReadOnlyList<CompanionMark> Marks)? CompanionFor(string asin, IReadOnlyList<Mpeg4Lib.Chapter> chapters)
+	{
+		if (Find(asin) is not { } e)
+			return null;
+		var pdf = Path.Combine(e.Folder, "companion.pdf");
+		var marksFile = Path.Combine(e.Folder, "companion-marks.json");
+		if (!File.Exists(pdf) || !File.Exists(marksFile))
+			return null;
+		try
+		{
+			var marks = BookMarks.Parse(File.ReadAllText(marksFile));
+			return (pdf, marks.Place(e.VoiceOf(e.Playing), chapters));
+		}
+		catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+		{
+			Console.WriteLine($"Remote book {e.Manifest.Id}: companion marks could not be read: {ex.Message}");
+			return null;
+		}
+	}
 
 	/// <summary>Whether all of the book is to be on the phone (downloaded or downloading), as a row's download state.</summary>
 	public bool IsDownloading(string asin) => Find(asin)?.DownloadAll == true;
@@ -948,3 +1019,70 @@ public sealed class ChapteredFileSource : AudioPlayer.ILiveSource
 [System.Text.Json.Serialization.JsonSerializable(typeof(double[]))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(List<SavedChapter>))]
 internal partial class RemoteJsonContext : System.Text.Json.Serialization.JsonSerializerContext;
+
+/// <summary>
+/// A My Books book's companion marks: <c>{"pages":400,"chapters":[{"title","figures":[{"page","at","title"}]}],
+/// "voices":{"bm_george":[[seconds,page],…]}}</c>. "at" is the fraction through the chapter of that title; a voice's own
+/// list, when there is one, gives the exact seconds in its whole file.
+/// </summary>
+public sealed class BookMarks
+{
+	private readonly List<(string Key, List<(int Page, double At, string? Title)> Figures)> chapters = [];
+	private readonly Dictionary<string, List<(double Seconds, int Page)>> voices = new();
+	private readonly Dictionary<int, string> pageTitles = new();
+
+	public static BookMarks Parse(string json)
+	{
+		using var document = JsonDocument.Parse(json);
+		var root = document.RootElement;
+		if (root.ValueKind != JsonValueKind.Object)
+			throw new InvalidDataException("The marks file is not a JSON object.");
+		var marks = new BookMarks();
+		if (root.TryGetProperty("chapters", out var cs) && cs.ValueKind == JsonValueKind.Array)
+			foreach (var c in cs.EnumerateArray())
+			{
+				if (c.ValueKind != JsonValueKind.Object || !c.TryGetProperty("title", out var t) || t.GetString() is not { } title)
+					continue;
+				var figures = new List<(int, double, string?)>();
+				if (c.TryGetProperty("figures", out var fs) && fs.ValueKind == JsonValueKind.Array)
+					foreach (var f in fs.EnumerateArray())
+						if (f.ValueKind == JsonValueKind.Object && f.TryGetProperty("page", out var p) && p.TryGetInt32(out var page) && page >= 1)
+						{
+							var at = f.TryGetProperty("at", out var a) && a.ValueKind == JsonValueKind.Number ? Math.Clamp(a.GetDouble(), 0, 1) : 0;
+							var name = f.TryGetProperty("title", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+							figures.Add((page, at, name));
+							if (name is not null)
+								marks.pageTitles.TryAdd(page, name);
+						}
+				marks.chapters.Add((RemoteBooks.ChapterKey(title), figures));
+			}
+		if (root.TryGetProperty("voices", out var vs) && vs.ValueKind == JsonValueKind.Object)
+			foreach (var v in vs.EnumerateObject())
+			{
+				if (v.Value.ValueKind != JsonValueKind.Array)
+					continue;
+				var list = new List<(double, int)>();
+				foreach (var pair in v.Value.EnumerateArray())
+					if (pair.ValueKind == JsonValueKind.Array && pair.GetArrayLength() >= 2 && pair[0].ValueKind == JsonValueKind.Number && pair[1].TryGetInt32(out var page) && page >= 1)
+						list.Add((pair[0].GetDouble(), page));
+				marks.voices[v.Name] = list.OrderBy(x => x.Item1).ToList();
+			}
+		return marks;
+	}
+
+	/// <summary>The marks in time order for a voice, on its file's chapters.</summary>
+	public IReadOnlyList<CompanionMark> Place(string? voice, IReadOnlyList<Mpeg4Lib.Chapter> fileChapters)
+	{
+		if (voice is not null && voices.TryGetValue(voice, out var exact) && exact.Count > 0)
+			return exact.Select(x => new CompanionMark(x.Seconds, x.Page, 0, pageTitles.GetValueOrDefault(x.Page))).ToList();
+		var byKey = new Dictionary<string, Mpeg4Lib.Chapter>();
+		foreach (var c in fileChapters)
+			byKey.TryAdd(RemoteBooks.ChapterKey(c.Title), c);
+		var placed = new List<CompanionMark>();
+		foreach (var (key, figures) in chapters)
+			if (byKey.TryGetValue(key, out var chapter))
+				foreach (var (page, at, title) in figures)
+					placed.Add(new CompanionMark((chapter.StartOffset + chapter.Duration * at).TotalSeconds, page, 0, title));
+		return placed.OrderBy(m => m.Seconds).ToList();
+	}
+}

@@ -623,12 +623,21 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		{
 			var (choices, chosen) = remoteBooks.Voices(asin);
 			player.SetRecordedVoices(choices, chosen);
+			// The companion PDF, its marks placed on this voice's chapters.
+			if (remoteBooks.CompanionFor(asin, player.Chapters) is { } companion)
+				player.SetCompanion(companion.PdfPath, companion.Marks);
 		}
 		Show();
 		async Task RefreshAsync()
 		{
 			await remoteBooks.RefreshAsync(asin);
-			Dispatcher.UIThread.Post(() => { if (NowPlaying == player) Show(); });
+			await remoteBooks.FetchCompanionAsync(asin);
+			Dispatcher.UIThread.Post(() =>
+			{
+				Library.RefreshRemote();
+				if (NowPlaying == player)
+					Show();
+			});
 		}
 		_ = RefreshAsync();
 		player.SheetOpened += sheet => { if (sheet == "speed") _ = RefreshAsync(); };
@@ -1445,7 +1454,14 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				else if (!await LoadAsync(row, showNowPlaying: true))
 					answer = "not opened: " + Error;
 				else
-					answer = $"row state {row.State}, opened {NowPlaying!.Title}, {NowPlaying.Duration.TotalSeconds:0} s, {NowPlaying.Chapters.Count} chapters, playing {NowPlaying.IsPlaying}";
+				{
+					// A companion PDF arrives after the book opens (re-read from the server): wait a little, then show it.
+					for (var i = 0; i < 40 && !NowPlaying!.HasCompanion; i++)
+						await Task.Delay(500);
+					answer = $"row state {row.State}, opened {NowPlaying!.Title}, {NowPlaying.Duration.TotalSeconds:0} s, {NowPlaying.Chapters.Count} chapters, playing {NowPlaying.IsPlaying}, companion {NowPlaying.HasCompanion}, voices {string.Join("/", NowPlaying.VoiceChoices.Select(v => v.Name))}";
+					if (NowPlaying.HasCompanion)
+						NowPlaying.OpenCompanionCommand.Execute(null);
+				}
 				File.WriteAllText(parts[1], answer);
 				break;
 			}
@@ -1463,6 +1479,27 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 				}
 				catch (Exception ex) { answer = "failed: " + ex; }
 				File.WriteAllText(parts[1], answer);
+				break;
+			}
+			// "bookcompanion:OUTFILE:ASIN": a My Books book's companion fetched and placed on its file's chapters, shown on a
+			// fake clock at 1x with no audio (the simulator's sound can hang). What was placed goes to OUTFILE.
+			case "bookcompanion" when parts.Length > 2:
+			{
+				var asin = parts[2];
+				await remoteBooks.RefreshAsync(asin);
+				await remoteBooks.FetchCompanionAsync(asin);
+				var path = remoteBooks.ToLocalBook(asin)?.Path;
+				var chapters = path is null ? [] : await AudioPlayer.AudioFileChapters.ReadAsync(path);
+				var companion = remoteBooks.CompanionFor(asin, chapters);
+				File.WriteAllText(parts[1], companion is { } c
+					? $"companion {Path.GetFileName(c.PdfPath)}, {c.Marks.Count} marks: {string.Join(", ", c.Marks.Select(m => $"{m.Seconds:0}s p{m.Page}"))}; voices {string.Join("/", remoteBooks.Voices(asin).Choices.Select(v => v.Name))}"
+					: "no companion");
+				if (companion is { } shown)
+				{
+					var started = DateTime.UtcNow;
+					CompanionViewer.Platform?.Show(new CompanionSession(shown.PdfPath, "Companion test", shown.Marks,
+						Position: () => (DateTime.UtcNow - started).TotalSeconds, IsPlaying: () => true, PlayPause: () => { }, Seek: _ => { }));
+				}
 				break;
 			}
 			// "addbook:OUTFILE:URL": the remote add-book command, its answer written to OUTFILE.

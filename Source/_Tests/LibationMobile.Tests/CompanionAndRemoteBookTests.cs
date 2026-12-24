@@ -132,4 +132,34 @@ public class CompanionAndRemoteBookTests
 		Assert.AreEqual(450, RemoteBooks.MoveByChapter(espeak, george, System.TimeSpan.FromSeconds(200)).TotalSeconds, 0.01);
 		Assert.AreEqual(650, RemoteBooks.MoveByChapter(espeak, george, System.TimeSpan.FromSeconds(300)).TotalSeconds, 0.01);
 	}
+
+	[TestMethod]
+	public void Book_marks_use_a_voices_times_else_chapter_fractions()
+	{
+		var marks = BookMarks.Parse("""
+			{"pages":3,"chapters":[{"title":"Phase lag","figures":[{"page":2,"at":0.5,"title":"Bode plot"},{"page":3,"at":0.9}]}],
+			 "voices":{"bm_george":[[100.0,2],[5.0,1]]}}
+			""");
+		var info = new Mpeg4Lib.ChapterInfo();
+		info.AddChapter("1. Intro", System.TimeSpan.FromSeconds(40));
+		info.AddChapter("2. Phase lag", System.TimeSpan.FromSeconds(100));
+		var chapters = info.Chapters.ToList();
+		var george = marks.Place("bm_george", chapters);
+		CollectionAssert.AreEqual(new[] { 5.0, 100.0 }, george.Select(m => m.Seconds).ToArray());
+		Assert.AreEqual("Bode plot", george[1].Label);
+		var espeak = marks.Place("espeak", chapters);
+		CollectionAssert.AreEqual(new[] { 90.0, 130.0 }, espeak.Select(m => m.Seconds).ToArray());
+		CollectionAssert.AreEqual(new[] { 2, 3 }, espeak.Select(m => m.Page).ToArray());
+	}
+
+	[TestMethod]
+	public void Whole_book_json_names_cover_and_companion()
+	{
+		var book = RemoteBookManifest.Parse("""
+			{"version":1,"id":"a","title":"A","seconds":5,"cover":"cover.jpg","companion":{"pdf":"book.pdf","marks":"marks.json"},
+			 "files":{"espeak":{"file":"e.m4b","bytes":5,"seconds":5}}}
+			""");
+		Assert.AreEqual("cover.jpg", book.Cover);
+		Assert.AreEqual(("book.pdf", "marks.json"), book.Companion);
+	}
 }
