@@ -130,5 +130,36 @@
 		<views:SettingsView Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsSettingsPage}" />
 		<views:SignInView Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsSignInPage}" />
 		<views:BrowserView Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsBrowserPage}" />
+
+		<!-- The voice list for a book from Fred's server in several voices (MainViewModel.VoicePicker.cs). -->
+		<Panel Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsVoicePickerOpen}">
+			<Border Background="#99000000" PointerPressed="VoicePickerBackdrop_PointerPressed" />
+			<Border VerticalAlignment="Bottom" Background="{StaticResource Slate}" CornerRadius="18,18,0,0" Padding="20,10,20,34">
+				<StackPanel Spacing="10">
+					<Border Width="40" Height="4" CornerRadius="2" Background="{StaticResource Hairline}" HorizontalAlignment="Center" />
+					<TextBlock Text="{Binding VoicePickerTitle}" FontFamily="{StaticResource DisplayFont}" FontSize="22" TextWrapping="Wrap" />
+					<TextBlock Text="{Binding VoicePickerHint}" FontSize="13" Foreground="{StaticResource Dust}" TextWrapping="Wrap" />
+					<ScrollViewer MaxHeight="440">
+						<ItemsControl ItemsSource="{Binding VoicePickerRows}">
+							<ItemsControl.ItemTemplate>
+								<DataTemplate x:DataType="vm:VoicePickRow">
+									<Button Classes="row" Background="Transparent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="6,12"
+										Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).PickVoiceCommand}" CommandParameter="{Binding}">
+										<Grid ColumnDefinitions="*,Auto">
+											<StackPanel Spacing="2">
+												<TextBlock Text="{Binding Name}" FontSize="17" />
+												<TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{StaticResource Dust}" />
+											</StackPanel>
+											<TextBlock Grid.Column="1" Text="✓" FontSize="18" Foreground="{StaticResource Lamp}" VerticalAlignment="Center" IsVisible="{Binding IsCurrent}" />
+										</Grid>
+									</Button>
+								</DataTemplate>
+							</ItemsControl.ItemTemplate>
+						</ItemsControl>
+					</ScrollViewer>
+					<Button Classes="quiet" HorizontalAlignment="Center" Padding="14,8" Content="Close" Command="{Binding DismissVoicePickerCommand}" />
+				</StackPanel>
+			</Border>
+		</Panel>
 	</Grid>
 </UserControl>

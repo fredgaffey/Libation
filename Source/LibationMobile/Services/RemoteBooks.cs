@@ -226,6 +226,9 @@ public class RemoteBooks
 		/// <summary>Download every chapter (the Download button, and add-book), not only the ones played.</summary>
 		public bool DownloadAll => File.Exists(Path.Combine(Folder, "download-all"));
 		public readonly SemaphoreSlim Wake = new(0);
+		/// <summary>The file being downloaded now, and how to stop it: another voice chosen meanwhile goes first.</summary>
+		public volatile string? Downloading;
+		public CancellationTokenSource? DownloadCancel;
 	}
 
 	public RemoteBooks(string dataDirectory)
@@ -247,7 +250,7 @@ public class RemoteBooks
 
 	/// <summary>The book's own files in its folder, beside the chapters.</summary>
 	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt",
-		"playing-file.txt", "companion.pdf", "companion-marks.json", "companion-source.txt"];
+		"playing-file.txt", "voice-asked", "companion.pdf", "companion-marks.json", "companion-source.txt"];
 
 	public static bool Owns(string asin) => asin.StartsWith(ASIN_PREFIX, StringComparison.Ordinal);
 
@@ -398,6 +401,29 @@ public class RemoteBooks
 
 	public const string BEST_VOICE = "best";
 
+	/// <summary>A voice in the list shown on Download and on the first Play: its id, name, length and size.</summary>
+	public record VoiceOption(string Id, string Name, double Seconds, long Bytes);
+
+	/// <summary>A whole-book file's voices, in the listed order; empty for a book in one voice (no list is shown).</summary>
+	public IReadOnlyList<VoiceOption> VoiceOptions(string asin)
+	{
+		if (Find(asin) is not { Manifest.IsSingleFile: true } e || e.Manifest.Files.Count < 2)
+			return [];
+		return e.Manifest.Files.Select(f => new VoiceOption(f.Key, RemoteBookManifest.VoiceName(f.Key), f.Value.Seconds, f.Value.Bytes)).ToList();
+	}
+
+	/// <summary>The voice chosen, or else the one playing (the first listed).</summary>
+	public string? ChosenVoice(string asin) => Find(asin) is { } e ? e.Voice ?? e.VoiceOf(e.Target) : null;
+
+	/// <summary>Whether the voice list has been shown on Play and answered (a voice picked, or the list closed).</summary>
+	public bool VoiceAsked(string asin) => Find(asin) is not { } e || File.Exists(Path.Combine(e.Folder, "voice-asked"));
+
+	public void MarkVoiceAsked(string asin)
+	{
+		if (Find(asin) is { } e)
+			File.WriteAllText(Path.Combine(e.Folder, "voice-asked"), "");
+	}
+
 	/// <summary>Choose a voice. The next open plays it, keeping the place by the fraction of the chapter.</summary>
 	public void SetVoice(string asin, string voice)
 	{
@@ -405,6 +431,9 @@ public class RemoteBooks
 			return;
 		e.Voice = voice == BEST_VOICE ? null : voice;
 		e.Wanted = -1;
+		// A file of the old voice half-way down: stopped, so the new one starts now (the part fetched stays for later).
+		if (e.Downloading is { } busy && !e.Target.Chapters.Any(c => c.File == busy))
+			e.DownloadCancel?.Cancel();
 		// A whole-book file in a new voice downloads at once; the old voice plays until it is all here.
 		if (e.Manifest.IsSingleFile)
 			File.WriteAllText(Path.Combine(e.Folder, "download-all"), "");
@@ -468,15 +497,24 @@ public class RemoteBooks
 		if (before is not null && before != voice && settings.GetPosition(asin) is { } saved)
 		{
 			var from = await ChaptersBeforeAsync(e, before);
-			var to = await ChaptersOfAsync(e, newFile);
-			if (from.Count > 0 && to.Count > 0)
+			// The new voice's index comes first in its download: read the chapters from the phone once it is here.
+			if (!File.Exists(ChapterPath(e, newFile)) && CachedChapters(e, newFile) is null)
 			{
-				var moved = MoveByChapter(from, to, saved);
-				Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, place {saved:hh\\:mm\\:ss} to {moved:hh\\:mm\\:ss}");
-				settings.SetPosition(asin, moved);
+				Download(asin);
+				await WaitForHeaderAsync(ChapterPath(e, newFile) + ".partial", newFile.Bytes, CancellationToken.None);
 			}
+			var to = await ChaptersOfAsync(e, newFile);
+			TimeSpan moved;
+			if (from.Count > 0 && to.Count > 0)
+				moved = MoveByChapter(from, to, saved);
 			else
-				Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, no chapter list to move the place by; it stays at {saved:hh\\:mm\\:ss}");
+			{
+				// No chapter lists: the same fraction of the whole book, as near as can be had.
+				var oldSeconds = e.Manifest.Files.TryGetValue(before, out var old) ? old.Seconds : from.Sum(c => c.Duration.TotalSeconds);
+				moved = oldSeconds > 0 && newFile.Seconds > 0 ? TimeSpan.FromSeconds(saved.TotalSeconds * newFile.Seconds / oldSeconds) : saved;
+			}
+			Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, place {saved:hh\\:mm\\:ss} to {moved:hh\\:mm\\:ss}{(from.Count > 0 && to.Count > 0 ? "" : " (by the whole book's length: no chapter list)")}");
+			settings.SetPosition(asin, moved);
 		}
 		e.PlayingVoice = voice;
 		e.PlayingFile = newFile.File;
@@ -791,9 +829,12 @@ public class RemoteBooks
 			var (index, chapter) = next.Value;
 			var path = ChapterPath(e, chapter);
 			var partial = path + ".partial";
+			using var cancel = new CancellationTokenSource();
+			e.DownloadCancel = cancel;
+			e.Downloading = chapter.File;
 			try
 			{
-				await BookDownloader.DownloadFileAsync(ChapterUrl(e, chapter).ToString(), partial, _ => { }, CancellationToken.None, USER_AGENT);
+				await BookDownloader.DownloadFileAsync(ChapterUrl(e, chapter).ToString(), partial, _ => { }, cancel.Token, USER_AGENT);
 				var length = new FileInfo(partial).Length;
 				if (chapter.Bytes > 0 && length != chapter.Bytes)
 				{
@@ -806,6 +847,10 @@ public class RemoteBooks
 				if (e.Wanted == index)
 					e.Wanted = -1;
 				Changed?.Invoke();
+			}
+			catch (Exception ex) when (cancel.IsCancellationRequested)
+			{
+				Console.WriteLine($"Remote book {e.Manifest.Id}, {chapter.File}: stopped for another voice ({Redact(e, ex.Message)})");
 			}
 			catch (Exception ex)
 			{
@@ -820,6 +865,11 @@ public class RemoteBooks
 				Console.WriteLine($"Remote book {e.Manifest.Id}, {chapter.File}: {Redact(e, ex.Message)} ({have / 1e6:0} of {chapter.Bytes / 1e6:0} MB here, try {failures}; again in {RetryDelay(ex, failures).TotalSeconds:0} s)");
 				if (e.Wanted == index)
 					e.Wanted = -1;
+			}
+			finally
+			{
+				e.Downloading = null;
+				e.DownloadCancel = null;
 			}
 		}
 	}

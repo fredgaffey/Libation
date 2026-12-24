@@ -322,6 +322,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		});
 		remoteBooks.ResumeAll();
 		Library.RefreshRemote();
+		Library.RemoteVoiceDownloadRequested += item => ShowVoicePicker(item.Book.Asin, item.Title, downloads: true);
 		catalogForLog = Library;
 		StartupLog.Mark("library model");
 		Podcasts = new PodcastsViewModel(new PodcastLibrary(dataDirectory), settings);
@@ -621,12 +622,23 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			CurrentPage = Page.NowPlaying;
 			if (!NowPlaying!.IsPlaying)
 				NowPlaying.PlayPause();
+			AskVoiceOnFirstPlay(item);
 			return;
 		}
 		if (show)
+		{
 			await PlayDownloaded(item);
+			AskVoiceOnFirstPlay(item);
+		}
 		else
 			await LoadAsync(item, showNowPlaying: false);
+	}
+
+	/// <summary>A book in several voices played for the first time: the voice list over the player, which plays on meanwhile.</summary>
+	private void AskVoiceOnFirstPlay(BookItemViewModel item)
+	{
+		if (NowPlaying?.Book.Id == item.Book.Asin && !remoteBooks.VoiceAsked(item.Book.Asin))
+			ShowVoicePicker(item.Book.Asin, item.Title, downloads: false);
 	}
 
 	/// <summary>The voice menu for a book recorded in several voices: listed, re-read from the server when the menu opens, and chosen.</summary>
@@ -659,6 +671,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		player.RecordedVoiceChosen += voice =>
 		{
 			remoteBooks.SetVoice(asin, voice.Id);
+			remoteBooks.MarkVoiceAsked(asin);
 			if (remoteBooks.SwitchingText(asin) is { } text)
 				player.Say(text);
 		};
@@ -1298,6 +1311,25 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 						notePlayer.StartFeedbackCommand.Execute(null);
 					}
 					Console.WriteLine($"LIBATION_TEST note: {notePlayer.FeedbackRows.Count} notes; place {notePlayer.FeedbackPlace}");
+				}
+				break;
+			// "tapbook:ID:download|play[:VOICE]": tap a row's Download or Play; with VOICE, pick it from the voice list after 3 s,
+			// then log what plays 20 s later.
+			case "tapbook" when parts.Length > 2 && Library.Find(parts[1]) is { } tapped:
+				if (parts[2] == "download")
+					Library.DownloadCommand.Execute(tapped);
+				else
+					await OpenBookCommand.ExecuteAsync(tapped);
+				Console.WriteLine($"LIBATION_TEST tapbook: voice list open {IsVoicePickerOpen}: {string.Join(", ", VoicePickerRows.Select(r => r.IsCurrent ? r.Name + " (current)" : r.Name))}");
+				if (parts.Length > 3)
+				{
+					await Task.Delay(3000);
+					if (VoicePickerRows.FirstOrDefault(r => r.Id == parts[3]) is { } pick)
+						PickVoiceCommand.Execute(pick);
+					await Task.Delay(3000);
+					for (var i = 0; i < 180 && NowPlaying is null; i++)
+						await Task.Delay(500);
+					Console.WriteLine($"LIBATION_TEST tapbook: picked {parts[3]}; player {(NowPlaying is { } np ? Path.GetFileName(np.Book.Path) : "none")}, streamed {NowPlaying?.IsStreamed}, narrator {NowPlaying?.Book.Narrator}, at {NowPlaying?.Position}, asked {remoteBooks.VoiceAsked(parts[1])}");
 				}
 				break;
 			case "dedupevoiced":

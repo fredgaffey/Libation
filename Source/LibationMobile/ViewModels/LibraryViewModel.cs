@@ -383,7 +383,11 @@ public partial class LibraryViewModel : ObservableObject
 		// A book hosted as chapter files downloads by itself (Services/RemoteBooks.cs).
 		if (RemoteBooks.Owns(item.Book.Asin))
 		{
-			Remote?.Download(item.Book.Asin);
+			// A book in several voices: which one, first (the main view model shows the list and downloads the pick).
+			if (Remote?.VoiceOptions(item.Book.Asin).Count > 1 && RemoteVoiceDownloadRequested is { } ask)
+				ask(item);
+			else
+				Remote?.Download(item.Book.Asin);
 			return;
 		}
 		if (item.State != DownloadState.NotDownloaded)
@@ -790,6 +794,9 @@ public partial class LibraryViewModel : ObservableObject
 		=> RemoteBooks.Owns(book.Asin) ? Remote?.GetCoverAsync(book.Asin) ?? Task.FromResult<byte[]?>(null) : catalog.GetCoverAsync(book);
 
 	private void RefreshItem(BookItemViewModel item) => item.Refresh(settings.GetPosition(item.Book.Asin), settings.GetBookSpeed(item.Book.Asin) ?? settings.Speed);
+
+	/// <summary>Download on a book from Fred's server in several voices: the voice list is shown first.</summary>
+	public event Action<BookItemViewModel>? RemoteVoiceDownloadRequested;
 
 	/// <summary>Books hosted as chapter files (the remote "add-book" command), listed with the Audible ones.</summary>
 	public RemoteBooks? Remote { get; set; }

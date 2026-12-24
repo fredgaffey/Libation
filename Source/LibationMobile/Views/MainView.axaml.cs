@@ -47,4 +47,11 @@ public partial class MainView : UserControl
 		if (DataContext is MainViewModel vm && vm.ShowLibrary())
 			e.Handled = true;
 	}
+
+	/// <summary>A tap outside the voice list closes it.</summary>
+	private void VoicePickerBackdrop_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+	{
+		(DataContext as LibationMobile.ViewModels.MainViewModel)?.DismissVoicePickerCommand.Execute(null);
+		e.Handled = true;
+	}
 }
