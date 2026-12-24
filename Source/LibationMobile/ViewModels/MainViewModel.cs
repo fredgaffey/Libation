@@ -312,7 +312,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		Library = new LibraryViewModel(catalog, account, new BookDownloader(catalog, settings), settings, annotations, listeningLog, pdfs);
 		remoteBooks = new RemoteBooks(dataDirectory);
 		Library.Remote = remoteBooks;
-		remoteBooks.Changed += () => Avalonia.Threading.Dispatcher.UIThread.Post(Library.RefreshRemote);
+		remoteBooks.Changed += () => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+		{
+			Library.RefreshRemote();
+			_ = SwitchRemoteToDownloadAsync();
+		});
 		remoteBooks.ResumeAll();
 		Library.RefreshRemote();
 		catalogForLog = Library;
@@ -580,11 +584,81 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		if (remoteBooks.IsSingleFile(item.Book.Asin) && remoteBooks.ToLocalBook(item.Book.Asin) is null)
 		{
+			// Not all here: stream it from the server as an Audible book streams, downloading meanwhile.
 			remoteBooks.Download(item.Book.Asin);
-			Library.Message = $"{item.Title} is downloading ({remoteBooks.Fraction(item.Book.Asin):P0}). It plays once it is all on the phone.";
+			if (NowPlaying?.Book.Id != item.Book.Asin)
+			{
+				using var limit = new CancellationTokenSource(StreamOpenLimit);
+				try
+				{
+					if (await OpenPlayerAsync(item.Book.Asin, async () =>
+						{
+							await remoteBooks.PrepareOpenAsync(item.Book.Asin, settings);
+							return await NowPlayingViewModel.OpenAsync(
+								await remoteBooks.ToStreamedBookAsync(item.Book.Asin, limit.Token) ?? throw new FileNotFoundException("The book's file is not listed on the server yet."),
+								settings, annotations: null, localAnnotations, listeningLog);
+						}, limit) is not { } streamed)
+						return;
+					WireRecordedVoices(streamed);
+				}
+				catch (Exception ex)
+				{
+					Error = $"{item.Title} could not be streamed: {ex.Explain()}";
+					return;
+				}
+			}
+			CurrentPage = Page.NowPlaying;
+			if (!NowPlaying!.IsPlaying)
+				NowPlaying.PlayPause();
 			return;
 		}
 		await PlayDownloaded(item);
+	}
+
+	/// <summary>The voice menu for a book recorded in several voices: listed, re-read from the server when the menu opens, and chosen.</summary>
+	private void WireRecordedVoices(NowPlayingViewModel player)
+	{
+		var asin = player.Book.Id;
+		void Show()
+		{
+			var (choices, chosen) = remoteBooks.Voices(asin);
+			player.SetRecordedVoices(choices, chosen);
+		}
+		Show();
+		async Task RefreshAsync()
+		{
+			await remoteBooks.RefreshAsync(asin);
+			Dispatcher.UIThread.Post(() => { if (NowPlaying == player) Show(); });
+		}
+		_ = RefreshAsync();
+		player.SheetOpened += sheet => { if (sheet == "speed") _ = RefreshAsync(); };
+		player.RecordedVoiceChosen += voice =>
+		{
+			remoteBooks.SetVoice(asin, voice.Id);
+			if (remoteBooks.SwitchingText(asin) is { } text)
+				player.Say(text);
+		};
+		if (remoteBooks.SwitchingText(asin) is { } downloading)
+			player.Say(downloading);
+	}
+
+	/// <summary>
+	/// A remote book's file has finished downloading: play on from it, as an Audible book being streamed does. Also when
+	/// it is another voice than the one playing, which then takes over at the same chapter and fraction.
+	/// </summary>
+	private async Task SwitchRemoteToDownloadAsync()
+	{
+		if (NowPlaying is not { } current || !RemoteBooks.Owns(current.Book.Id) || Library.Find(current.Book.Id) is not { } item
+			|| remoteBooks.ToLocalBook(current.Book.Id) is not { } file || !current.IsStreamed && file.Path == current.Book.Path)
+			return;
+		var wasPlaying = current.IsPlaying;
+		// Saves the place in the voice that was playing, before it is moved to the new one.
+		current.Dispose();
+		NowPlaying = null;
+		if (!await LoadAsync(item, showNowPlaying: false))
+			return;
+		if (wasPlaying && NowPlaying is { IsPlaying: false } player)
+			player.PlayPause();
 	}
 
 	/// <summary>
@@ -1088,12 +1162,19 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		try
 		{
-			// A remote book is not Audible's: no position sync with Audible.
-			var remote = RemoteBooks.Owns(item.Book.Asin) ? remoteBooks.ToLocalBook(item.Book.Asin) ?? throw new FileNotFoundException("That book is no longer on the phone.") : null;
-			if (await OpenPlayerAsync(item.Book.Asin, async () => remote is not null
-				? await NowPlayingViewModel.OpenAsync(remote, settings, annotations: null, localAnnotations, listeningLog)
-				: await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
+			// A remote book is not Audible's: no position sync with Audible. Its place is moved first if the voice changed.
+			var isRemote = RemoteBooks.Owns(item.Book.Asin);
+			if (await OpenPlayerAsync(item.Book.Asin, async () =>
+				{
+					if (!isRemote)
+						return await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog);
+					await remoteBooks.PrepareOpenAsync(item.Book.Asin, settings);
+					return await NowPlayingViewModel.OpenAsync(remoteBooks.ToLocalBook(item.Book.Asin) ?? throw new FileNotFoundException("That book is no longer on the phone."),
+						settings, annotations: null, localAnnotations, listeningLog);
+				}) is null)
 				return false;
+			if (isRemote)
+				WireRecordedVoices(NowPlaying!);
 			QueueNextInSeries(NowPlaying!, item);
 			if (showNowPlaying)
 				CurrentPage = Page.NowPlaying;
@@ -1365,6 +1446,22 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 					answer = "not opened: " + Error;
 				else
 					answer = $"row state {row.State}, opened {NowPlaying!.Title}, {NowPlaying.Duration.TotalSeconds:0} s, {NowPlaying.Chapters.Count} chapters, playing {NowPlaying.IsPlaying}";
+				File.WriteAllText(parts[1], answer);
+				break;
+			}
+			// "streambook:OUTFILE:ASIN": open a remote book streamed from the server, without playing; what loaded goes to OUTFILE.
+			case "streambook" when parts.Length > 2:
+			{
+				string answer;
+				try
+				{
+					var started = DateTime.UtcNow;
+					remoteBooks.Download(parts[2]);
+					var book = await remoteBooks.ToStreamedBookAsync(parts[2], CancellationToken.None) ?? throw new FileNotFoundException("no streamable book " + parts[2]);
+					var player = await OpenPlayerAsync(parts[2], () => NowPlayingViewModel.OpenAsync(book, settings, annotations: null, localAnnotations, listeningLog));
+					answer = $"streamed {player?.Title}: {player?.Duration.TotalHours:0.00} h, {player?.Chapters.Count} chapters (first: {player?.Chapters.FirstOrDefault()?.Title}), opened in {(DateTime.UtcNow - started).TotalSeconds:0.0} s, playing {player?.IsPlaying}";
+				}
+				catch (Exception ex) { answer = "failed: " + ex; }
 				File.WriteAllText(parts[1], answer);
 				break;
 			}

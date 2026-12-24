@@ -266,7 +266,7 @@
 						<TextBlock Classes="muted" Text="{Binding TrainingText}" FontSize="13" />
 					</StackPanel>
 					<!-- A book read aloud as it plays: its voice, changed from the next sentence. -->
-					<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" IsVisible="{Binding IsVoiced}">
+					<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" IsVisible="{Binding HasVoiceMenu}">
 						<TextBlock Text="Voice" FontSize="15" VerticalAlignment="Center" />
 						<ComboBox Grid.Column="1" ItemsSource="{Binding VoiceChoices}" SelectedItem="{Binding CurrentVoice}" HorizontalAlignment="Stretch">
 							<ComboBox.ItemTemplate>

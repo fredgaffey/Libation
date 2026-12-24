@@ -83,4 +83,53 @@ public class CompanionAndRemoteBookTests
 	[TestMethod]
 	public void Book_json_without_chapters_is_refused()
 		=> Assert.ThrowsExactly<InvalidDataException>(() => RemoteBookManifest.Parse("""{"version":1,"id":"x","chapters":[]}"""));
+
+	[TestMethod]
+	public void Whole_book_files_are_voices_eSpeak_first()
+	{
+		var book = RemoteBookManifest.Parse("""
+			{"version":1,"id":"ardu","title":"ArduPilot","seconds":70984,
+			 "files":{"bm_george":{"file":"g.m4b","bytes":9,"seconds":136800},"espeak":{"file":"e.m4b","bytes":5,"seconds":70984}}}
+			""");
+		Assert.IsTrue(book.IsSingleFile);
+		Assert.AreEqual("e.m4b", book.Chapters.Single().File);
+		Assert.AreEqual("g.m4b", book.ForVoice("bm_george").Chapters.Single().File);
+		Assert.AreEqual(136800, book.ForVoice("bm_george").Seconds);
+		CollectionAssert.AreEquivalent(new[] { "eSpeak (fast)", "George" }, book.AvailableVoices().Select(v => v.Name).ToArray());
+		Assert.AreEqual("Heart", RemoteBookManifest.VoiceName("af_heart"));
+	}
+
+	[TestMethod]
+	public void Not_uploaded_yet_has_no_file()
+	{
+		var book = RemoteBookManifest.Parse("""{"version":1,"id":"ardu","title":"A","seconds":10,"files":{}}""");
+		Assert.IsTrue(book.IsSingleFile);
+		Assert.AreEqual(0, book.Chapters.Count);
+	}
+
+	[TestMethod]
+	public void Chapter_keys_drop_the_number()
+	{
+		Assert.AreEqual("phase lag", RemoteBooks.ChapterKey("12. Phase lag"));
+		Assert.AreEqual("phase lag", RemoteBooks.ChapterKey("Chapter 12: Phase lag"));
+		Assert.AreEqual("phase lag", RemoteBooks.ChapterKey("phase lag"));
+	}
+
+	[TestMethod]
+	public void Place_moves_by_chapter_title_and_fraction()
+	{
+		static System.Collections.Generic.List<Mpeg4Lib.Chapter> Chapters(params (string Title, double Seconds)[] list)
+		{
+			var info = new Mpeg4Lib.ChapterInfo();
+			foreach (var (t, s) in list)
+				info.AddChapter(t, System.TimeSpan.FromSeconds(s));
+			return info.Chapters.ToList();
+		}
+		var espeak = Chapters(("1. Gyro", 100), ("2. Stick", 200), ("3. Phase lag", 100));
+		// Version 2: a chapter added before, numbers shifted, everything about twice as long.
+		var george = Chapters(("1. Intro", 50), ("2. Gyro", 200), ("3. Stick", 400), ("4. Phase lag", 200));
+		// Half way through "Stick" (100 + 100 s) is half way through it in George: 250 + 200 s.
+		Assert.AreEqual(450, RemoteBooks.MoveByChapter(espeak, george, System.TimeSpan.FromSeconds(200)).TotalSeconds, 0.01);
+		Assert.AreEqual(650, RemoteBooks.MoveByChapter(espeak, george, System.TimeSpan.FromSeconds(300)).TotalSeconds, 0.01);
+	}
 }
