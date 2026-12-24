@@ -400,7 +400,8 @@ public static class RemoteLog
 
 	private static async Task<string> RunAsync(RemoteLogCommand command)
 	{
-		Add("console", $"Remote command {command.Id}: {command.Command}");
+		// add-book's address may hold a secret: the log, which goes to the server, keeps only the command's name.
+		Add("console", $"Remote command {command.Id}: {(command.Command.StartsWith("add-book:", StringComparison.Ordinal) ? "add-book:…" : command.Command)}");
 		try
 		{
 			switch (command.Command)

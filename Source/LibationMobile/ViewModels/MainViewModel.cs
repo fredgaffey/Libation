@@ -208,6 +208,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	}
 
 	private readonly BookPdfs pdfs;
+	/// <summary>Books hosted as chapter files, listed in My Books (Services/RemoteBooks.cs).</summary>
+	private readonly RemoteBooks remoteBooks;
 	/// <summary>Books transcribed on the device, for the details page.</summary>
 	public TranscriptJobs Transcripts { get; }
 	public Experiments Experiments { get; }
@@ -261,6 +263,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			.Where(b => File.Exists(b.Item3)).ToList() ?? [];
 		RemoteLog.QuickCommands = () => settings.DebugMode;
 		RemoteLog.AppCommands["subscribe"] = url => Podcasts.SubscribeByUrlAsync(url);
+		RemoteLog.AppCommands["add-book"] = url => remoteBooks.AddAsync(url);
 		PhoneTests.IsListening = () => NowPlaying?.IsPlaying == true;
 		RemoteLog.AppCommands["download"] = count => Library.DownloadMoreAsync(count);
 		RemoteLog.AppCommands["not-recent"] = ids => Task.FromResult(Library.MarkNotRecent(ids));
@@ -307,6 +310,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		var catalog = new LibraryCatalog(dataDirectory);
 		Transcripts = new TranscriptJobs(new BookTranscripts(dataDirectory), catalog.BookPath);
 		Library = new LibraryViewModel(catalog, account, new BookDownloader(catalog, settings), settings, annotations, listeningLog, pdfs);
+		remoteBooks = new RemoteBooks(dataDirectory);
+		Library.Remote = remoteBooks;
+		remoteBooks.Changed += () => Avalonia.Threading.Dispatcher.UIThread.Post(Library.RefreshRemote);
+		remoteBooks.ResumeAll();
+		Library.RefreshRemote();
 		catalogForLog = Library;
 		StartupLog.Mark("library model");
 		Podcasts = new PodcastsViewModel(new PodcastLibrary(dataDirectory), settings);
@@ -552,11 +560,31 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task OpenBook(BookItemViewModel item)
 	{
+		if (RemoteBooks.Owns(item.Book.Asin))
+		{
+			await OpenRemoteBook(item);
+			return;
+		}
 		// Downloading is the download button's job.
 		if (Library.IsOnPhone(item))
 			await PlayDownloaded(item);
 		else
 			await StreamBook(item);
+	}
+
+	/// <summary>
+	/// A book from Fred's own server (Services/RemoteBooks.cs). A whole-book file plays once downloaded, like an Audible
+	/// download: tapping it before then starts the download. A book in chapter files plays as they arrive.
+	/// </summary>
+	private async Task OpenRemoteBook(BookItemViewModel item)
+	{
+		if (remoteBooks.IsSingleFile(item.Book.Asin) && remoteBooks.ToLocalBook(item.Book.Asin) is null)
+		{
+			remoteBooks.Download(item.Book.Asin);
+			Library.Message = $"{item.Title} is downloading ({remoteBooks.Fraction(item.Book.Asin):P0}). It plays once it is all on the phone.";
+			return;
+		}
+		await PlayDownloaded(item);
 	}
 
 	/// <summary>
@@ -582,7 +610,12 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task StreamBook(BookItemViewModel item)
 	{
-		// The ▶ on a row can be older than the download it now has.
+		// The ▶ on a row can be older than the download it now has. A remote book plays its chapters as they arrive.
+		if (RemoteBooks.Owns(item.Book.Asin))
+		{
+			await OpenRemoteBook(item);
+			return;
+		}
 		if (Library.IsOnPhone(item))
 		{
 			await PlayDownloaded(item);
@@ -976,8 +1009,10 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		try
 		{
-			if (await OpenPlayerAsync(null, async () => await NowPlayingViewModel.OpenAsync(await Podcasts.ToLocalBookAsync(row), settings, annotations: null, localAnnotations, listeningLog)) is null)
+			if (await OpenPlayerAsync(null, async () => await NowPlayingViewModel.OpenAsync(await Podcasts.ToLocalBookAsync(row), settings, annotations: null, localAnnotations, listeningLog)) is not { } player)
 				return false;
+			if (Podcasts.CompanionFor(row.Episode.Id) is { } companion)
+				player.SetCompanion(companion.PdfPath, companion.Marks);
 			if (showNowPlaying)
 				CurrentPage = Page.NowPlaying;
 			return true;
@@ -1053,7 +1088,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		try
 		{
-			if (await OpenPlayerAsync(item.Book.Asin, async () => await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
+			// A remote book is not Audible's: no position sync with Audible.
+			var remote = RemoteBooks.Owns(item.Book.Asin) ? remoteBooks.ToLocalBook(item.Book.Asin) ?? throw new FileNotFoundException("That book is no longer on the phone.") : null;
+			if (await OpenPlayerAsync(item.Book.Asin, async () => remote is not null
+				? await NowPlayingViewModel.OpenAsync(remote, settings, annotations: null, localAnnotations, listeningLog)
+				: await NowPlayingViewModel.OpenAsync(await Library.ToLocalBookAsync(item), settings, annotations, localAnnotations, listeningLog)) is null)
 				return false;
 			QueueNextInSeries(NowPlaying!, item);
 			if (showNowPlaying)
@@ -1297,6 +1336,48 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			case "log":
 				ShowLog();
 				break;
+			// "companion:DIR[:SPEEDUP]": DIR/companion.pdf with DIR/marks.json's first track on a fake clock running
+			// SPEEDUP times real time (default 10), to see the PDF follow without a podcast. Writes DIR/companion.txt.
+			case "companion" when parts.Length > 1:
+			{
+				var dir = parts[1];
+				var speedup = parts.Length > 2 && double.TryParse(parts[2], System.Globalization.CultureInfo.InvariantCulture, out var x) ? x : 10;
+				var marks = CompanionMarks.Parse(File.ReadAllText(Path.Combine(dir, "marks.json")));
+				var track = marks.For(marks.Guids.First());
+				var started = DateTime.UtcNow;
+				double offset = 0;
+				var playing = true;
+				CompanionViewer.Platform?.Show(new CompanionSession(Path.Combine(dir, "companion.pdf"), "Companion test", track,
+					Position: () => offset + (playing ? (DateTime.UtcNow - started).TotalSeconds * speedup : 0),
+					IsPlaying: () => playing,
+					PlayPause: () => { offset += playing ? (DateTime.UtcNow - started).TotalSeconds * speedup : 0; started = DateTime.UtcNow; playing = !playing; },
+					Seek: t => { offset = t; started = DateTime.UtcNow; }));
+				File.WriteAllText(Path.Combine(dir, "companion.txt"), $"shown {track.Count} marks, viewer {(CompanionViewer.Platform is null ? "missing" : "ok")}");
+				break;
+			}
+			// "openbook:OUTFILE:ASIN": open a My Books row in the player without playing; what it loaded goes to OUTFILE.
+			case "openbook" when parts.Length > 2:
+			{
+				string answer;
+				if (Library.Find(parts[2]) is not { } row)
+					answer = "no row " + parts[2] + "; rows: " + Library.AllDownloaded().Count;
+				else if (!await LoadAsync(row, showNowPlaying: true))
+					answer = "not opened: " + Error;
+				else
+					answer = $"row state {row.State}, opened {NowPlaying!.Title}, {NowPlaying.Duration.TotalSeconds:0} s, {NowPlaying.Chapters.Count} chapters, playing {NowPlaying.IsPlaying}";
+				File.WriteAllText(parts[1], answer);
+				break;
+			}
+			// "addbook:OUTFILE:URL": the remote add-book command, its answer written to OUTFILE.
+			case "addbook" when parts.Length > 2:
+			{
+				var outFile = parts[1];
+				string answer;
+				try { answer = await remoteBooks.AddAsync(action[("addbook:" + outFile + ":").Length..]); }
+				catch (Exception ex) { answer = "failed: " + ex.Message; }
+				File.WriteAllText(outFile, answer);
+				break;
+			}
 			// "battery:/path/out.txt": what the event log would note about the battery now.
 			case "battery" when parts.Length > 1:
 				File.WriteAllText(action["battery:".Length..], $"{ListeningContext.Platform?.Battery}");

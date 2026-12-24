@@ -17,7 +17,10 @@ namespace LibationMobile.Services;
 
 /// <summary>A podcast: what Apple's directory or its feed says about it.</summary>
 /// <param name="Id">Ours, made from the feed's address, so the same feed is always the same podcast.</param>
-public record PodcastShow(string Id, string Title, string? Author, string? ArtworkUrl, string FeedUrl, string? Description = null);
+/// <param name="CompanionPdfUrl">A PDF that goes with the episodes (docs/features/pdf-companion.md), from the feed's libation:companion.</param>
+/// <param name="CompanionMarksUrl">The marks tying each episode's audio to places in that PDF.</param>
+public record PodcastShow(string Id, string Title, string? Author, string? ArtworkUrl, string FeedUrl, string? Description = null,
+	string? CompanionPdfUrl = null, string? CompanionMarksUrl = null);
 
 /// <summary>One episode of a podcast.</summary>
 /// <param name="Id">Ours, from the feed and the episode's own ID; it keys the saved position, like a book's ASIN.</param>
@@ -34,6 +37,8 @@ public class PodcastLibrary
 	private const int EPISODES_KEPT = 300;
 	private const string USER_AGENT = "Libation/1.0 (podcast player)";
 	private const string ITUNES_NAMESPACE = "http://www.itunes.com/dtds/podcast-1.0.dtd";
+	/// <summary>This app's own feed elements: <c>&lt;libation:companion pdf="…" marks="…"/&gt;</c> in the channel.</summary>
+	public const string LIBATION_NAMESPACE = "https://speechwarp.pebnum.com/ns/libation/1.0";
 
 	private static readonly HttpClient Http = CreateHttp();
 
@@ -58,6 +63,47 @@ public class PodcastLibrary
 		artDirectory = Path.Combine(EpisodesDirectory, "Art");
 		Directory.CreateDirectory(artDirectory);
 		store = Load(storeFile);
+		Companions = new PodcastCompanions(EpisodesDirectory);
+	}
+
+	/// <summary>Companion PDFs and their marks, for podcasts whose feed names them.</summary>
+	public PodcastCompanions Companions { get; }
+
+	/// <summary>Fetch the show's companion PDF and marks if its feed names them. Failures are logged, not thrown: the audio still plays.</summary>
+	public async Task FetchCompanionAsync(PodcastShow show, CancellationToken token = default)
+	{
+		if (show.CompanionPdfUrl is null || show.CompanionMarksUrl is null)
+			return;
+		try
+		{
+			await Companions.EnsureAsync(show, (url, path, t) => BookDownloader.DownloadFileAsync(url, path, _ => { }, t, USER_AGENT), token);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			Console.WriteLine($"Companion for {show.Id} could not be fetched: {ex.Message}");
+		}
+	}
+
+	/// <summary>
+	/// The companion for a downloaded episode: its show's PDF and this episode's marks. Null if the show has none
+	/// (or it has not been fetched yet).
+	/// </summary>
+	public (string PdfPath, IReadOnlyList<CompanionMark> Marks)? CompanionFor(string episodeId)
+	{
+		PodcastEpisode? episode;
+		lock (locker)
+			episode = store.Downloaded.TryGetValue(episodeId, out var e) ? e : store.Episodes.Values.SelectMany(l => l).FirstOrDefault(x => x.Id == episodeId);
+		if (episode is null || FindShow(episode.ShowId) is not { } show)
+			return null;
+		try
+		{
+			return Companions.MarksFor(show, episodeId) is { } marks ? (Companions.PdfPath(show.Id), marks) : null;
+		}
+		catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
+		{
+			Console.WriteLine($"Companion marks for {show.Id} could not be read: {ex.Message}");
+			return null;
+		}
 	}
 
 	private static HttpClient CreateHttp()
@@ -100,6 +146,7 @@ public class PodcastLibrary
 			store.Episodes[fromFeed.Id] = episodes;
 			Save();
 		}
+		await FetchCompanionAsync(fromFeed, token);
 		return fromFeed;
 	}
 
@@ -112,6 +159,7 @@ public class PodcastLibrary
 			store.Episodes.Remove(showId);
 			Save();
 		}
+		Companions.Delete(showId);
 	}
 
 	/// <summary>Fetch a podcast's feed again for new episodes. Returns how many are new.</summary>
@@ -120,6 +168,7 @@ public class PodcastLibrary
 		if (FindShow(showId) is not { } show)
 			return 0;
 		var (fromFeed, episodes) = await FetchFeedAsync(show, token);
+		int added;
 		lock (locker)
 		{
 			var known = store.Episodes.TryGetValue(showId, out var old) ? old.Select(e => e.Id).ToHashSet() : [];
@@ -128,8 +177,10 @@ public class PodcastLibrary
 				store.Shows[index] = fromFeed;
 			store.Episodes[showId] = episodes;
 			Save();
-			return episodes.Count(e => !known.Contains(e.Id));
+			added = episodes.Count(e => !known.Contains(e.Id));
 		}
+		await FetchCompanionAsync(fromFeed, token);
+		return added;
 	}
 
 	#endregion
@@ -186,12 +237,15 @@ public class PodcastLibrary
 		var channel = document.Root?.Element("channel") ?? throw new InvalidDataException("That address is not a podcast feed.");
 
 		var art = channel.Element(itunes + "image")?.Attribute("href")?.Value ?? channel.Element("image")?.Element("url")?.Value;
+		var companion = channel.Element((XNamespace)LIBATION_NAMESPACE + "companion");
 		var fromFeed = show with
 		{
 			Title = Clean(channel.Element("title")?.Value) ?? show.Title,
 			Author = Clean(channel.Element(itunes + "author")?.Value) ?? show.Author,
 			ArtworkUrl = show.ArtworkUrl ?? art,
 			Description = Shorten(channel.Element("description")?.Value ?? channel.Element(itunes + "summary")?.Value, 600),
+			CompanionPdfUrl = Resolve(show.FeedUrl, companion?.Attribute("pdf")?.Value),
+			CompanionMarksUrl = Resolve(show.FeedUrl, companion?.Attribute("marks")?.Value),
 		};
 
 		var episodes = new List<PodcastEpisode>();
@@ -220,6 +274,14 @@ public class PodcastLibrary
 
 	/// <summary>Ours for an episode, from its feed and its guid (or its audio's address, when it has no guid).</summary>
 	public static string EpisodeId(string feedUrl, string guid) => "podep-" + Hash(feedUrl + "\n" + guid);
+
+	/// <summary>An address in the feed, which may be relative to the feed's own. Null if missing or not http(s).</summary>
+	internal static string? Resolve(string feedUrl, string? link)
+	{
+		if (string.IsNullOrWhiteSpace(link) || !Uri.TryCreate(feedUrl, UriKind.Absolute, out var feed) || !Uri.TryCreate(feed, link.Trim(), out var url))
+			return null;
+		return url.Scheme is "http" or "https" ? url.ToString() : null;
+	}
 
 	private static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 

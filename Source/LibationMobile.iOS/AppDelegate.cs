@@ -40,6 +40,7 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		MediaSession.Platform = mediaSession;
 		HomeWidget.Platform = new AppleHomeWidget(mediaSession);
 		DocumentViewer.Platform = new AppleDocumentViewer();
+		CompanionViewer.Platform = new AppleCompanionViewer();
 		Sharing.Platform = new AppleFileSharer();
 		ListeningContext.Platform = new AppleListeningContext();
 		VoicePrompt.Platform = new AppleVoicePrompt();

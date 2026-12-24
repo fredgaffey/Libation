@@ -242,6 +242,9 @@ public partial class PodcastsViewModel : ObservableObject
 		});
 	}
 
+	/// <summary>The companion PDF and this episode's marks, if its podcast has one (docs/features/pdf-companion.md).</summary>
+	public (string PdfPath, System.Collections.Generic.IReadOnlyList<CompanionMark> Marks)? CompanionFor(string episodeId) => library.CompanionFor(episodeId);
+
 	/// <summary>Follow the podcast at a feed address (the remote "subscribe:URL" command). Returns what was added.</summary>
 	public async Task<string> SubscribeByUrlAsync(string feedUrl)
 	{

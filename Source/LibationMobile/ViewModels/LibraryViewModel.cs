@@ -367,6 +367,12 @@ public partial class LibraryViewModel : ObservableObject
 	[RelayCommand(AllowConcurrentExecutions = true)]
 	private async Task Download(BookItemViewModel item)
 	{
+		// A book hosted as chapter files downloads by itself (Services/RemoteBooks.cs).
+		if (RemoteBooks.Owns(item.Book.Asin))
+		{
+			Remote?.Download(item.Book.Asin);
+			return;
+		}
 		if (item.State != DownloadState.NotDownloaded)
 			return;
 
@@ -482,7 +488,7 @@ public partial class LibraryViewModel : ObservableObject
 		{
 			var have = allBooks.Where(b => b.State != DownloadState.NotDownloaded)
 				.Select(b => b.Book.Narrators ?? "").ToHashSet();
-			var picks = allBooks.Where(b => b.State == DownloadState.NotDownloaded)
+			var picks = allBooks.Where(b => b.State == DownloadState.NotDownloaded && !RemoteBooks.Owns(b.Book.Asin))
 				.OrderBy(b => have.Contains(b.Book.Narrators ?? "") ? 1 : 0)
 				.ThenBy(b => b.Book.LengthMinutes is >= 240 and <= 900 ? 0 : 1)
 				.ThenBy(b => b.Book.LengthMinutes)
@@ -516,7 +522,13 @@ public partial class LibraryViewModel : ObservableObject
 	}
 
 	[RelayCommand]
-	private void CancelDownload(BookItemViewModel item) => item.DownloadCancellation?.Cancel();
+	private void CancelDownload(BookItemViewModel item)
+	{
+		if (RemoteBooks.Owns(item.Book.Asin))
+			Remote?.CancelDownload(item.Book.Asin);
+		else
+			item.DownloadCancellation?.Cancel();
+	}
 
 	/// <summary>Waiting for Wi-Fi: download now on mobile data anyway.</summary>
 	[RelayCommand]
@@ -525,6 +537,11 @@ public partial class LibraryViewModel : ObservableObject
 	/// <summary>Free up space. The book stays in the library and can be downloaded again.</summary>
 	public void RemoveDownload(BookItemViewModel item)
 	{
+		if (RemoteBooks.Owns(item.Book.Asin))
+		{
+			Remote?.RemoveDownload(item.Book.Asin);
+			return;
+		}
 		catalog.DeleteDownload(item.Book.Asin);
 		downloader.DeletePartial(item.Book.Asin);
 		pdfs?.Delete(item.Book.Asin);
@@ -757,8 +774,20 @@ public partial class LibraryViewModel : ObservableObject
 
 	private void RefreshItem(BookItemViewModel item) => item.Refresh(settings.GetPosition(item.Book.Asin), settings.GetBookSpeed(item.Book.Asin) ?? settings.Speed);
 
+	/// <summary>Books hosted as chapter files (the remote "add-book" command), listed with the Audible ones.</summary>
+	public RemoteBooks? Remote { get; set; }
+
+	/// <summary>The Audible library as last loaded or synced, without the remote books.</summary>
+	private IReadOnlyList<CatalogBook> audibleBooks = [];
+
+	/// <summary>A remote book was added or a chapter arrived: list it again. Call on the UI thread.</summary>
+	public void RefreshRemote() => SetBooks(audibleBooks);
+
 	private void SetBooks(IReadOnlyList<CatalogBook> books)
 	{
+		audibleBooks = books.Where(b => !RemoteBooks.Owns(b.Asin)).ToList();
+		if (Remote is { } remote)
+			books = audibleBooks.Concat(remote.CatalogBooks()).ToList();
 		// A book listed twice, as in a cache saved before repeats were dropped, is one book.
 		books = books.DistinctBy(b => b.Asin).ToList();
 		// Keep the existing row for a book, so a download in progress survives a sync.
@@ -773,6 +802,12 @@ public partial class LibraryViewModel : ObservableObject
 		{
 			item.Update(latest[item.Book.Asin]);
 			RefreshItem(item);
+			if (Remote is { } remoteBooks && RemoteBooks.Owns(item.Book.Asin))
+			{
+				var (have, total) = remoteBooks.Progress(item.Book.Asin);
+				item.State = have >= total ? DownloadState.Downloaded : remoteBooks.IsDownloading(item.Book.Asin) ? DownloadState.Downloading : DownloadState.NotDownloaded;
+				item.DownloadProgress = remoteBooks.Fraction(item.Book.Asin);
+			}
 		}
 		ApplySort();
 		OnPropertyChanged(nameof(IsLibraryEmpty));

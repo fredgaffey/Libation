@@ -110,6 +110,10 @@
 			</Button>
 			<!-- Everything else for the book: details, saved bookmarks and clips, history, settings. -->
 			<StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,-12,0">
+				<!-- A podcast with a companion PDF (docs/features/pdf-companion.md): the PDF, following the audio. -->
+				<Button Classes="transport" Width="48" Height="48" Command="{Binding OpenCompanionCommand}" IsVisible="{Binding HasCompanion}" ToolTip.Tip="PDF">
+					<PathIcon Data="{StaticResource IconDocument}" Width="18" Height="18" />
+				</Button>
 				<Button Classes="transport" Width="48" Height="48" Command="{Binding AddBookmarkCommand}" ToolTip.Tip="Bookmark">
 					<PathIcon Data="{StaticResource IconBookmark}" Width="18" Height="18" />
 				</Button>
