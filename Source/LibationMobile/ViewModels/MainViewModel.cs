@@ -316,6 +316,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		{
 			Library.RefreshRemote();
 			_ = SwitchRemoteToDownloadAsync();
+			_ = ShowRemoteCoverAsync();
 		});
 		remoteBooks.ResumeAll();
 		Library.RefreshRemote();
@@ -368,7 +369,13 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			}
 		}
 
-		if (!account.IsSignedIn)
+		// Debug builds: LIBATION_TEST_LIBRARY shows the library as saved (library.json) without an account, so a
+		// simulator can lay its rows beside My Books ones.
+		var testLibrary = false;
+#if DEBUG
+		testLibrary = Environment.GetEnvironmentVariable("LIBATION_TEST_LIBRARY") == "1";
+#endif
+		if (!account.IsSignedIn && !testLibrary)
 		{
 			CurrentPage = Page.SignIn;
 			StartupLog.Finish("sign-in page");
@@ -580,7 +587,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// A book from Fred's own server (Services/RemoteBooks.cs). A whole-book file plays once downloaded, like an Audible
 	/// download: tapping it before then starts the download. A book in chapter files plays as they arrive.
 	/// </summary>
-	private async Task OpenRemoteBook(BookItemViewModel item)
+	private async Task OpenRemoteBook(BookItemViewModel item, bool show = true)
 	{
 		if (remoteBooks.IsSingleFile(item.Book.Asin) && remoteBooks.ToLocalBook(item.Book.Asin) is null)
 		{
@@ -607,12 +614,17 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 					return;
 				}
 			}
+			if (!show)
+				return;
 			CurrentPage = Page.NowPlaying;
 			if (!NowPlaying!.IsPlaying)
 				NowPlaying.PlayPause();
 			return;
 		}
-		await PlayDownloaded(item);
+		if (show)
+			await PlayDownloaded(item);
+		else
+			await LoadAsync(item, showNowPlaying: false);
 	}
 
 	/// <summary>The voice menu for a book recorded in several voices: listed, re-read from the server when the menu opens, and chosen.</summary>
@@ -651,21 +663,33 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			player.Say(downloading);
 	}
 
+	/// <summary>A My Books book opened before its cover was on the phone: show the cover once it is.</summary>
+	private async Task ShowRemoteCoverAsync()
+	{
+		if (NowPlaying is { Book.Cover: null } player && RemoteBooks.Owns(player.Book.Id)
+			&& await remoteBooks.GetCoverAsync(player.Book.Id) is { } bytes && NowPlaying == player)
+			player.SetCoverIfMissing(bytes);
+	}
+
 	/// <summary>
 	/// A remote book's file has finished downloading: play on from it, as an Audible book being streamed does. Also when
 	/// it is another voice than the one playing, which then takes over at the same chapter and fraction.
 	/// </summary>
 	private async Task SwitchRemoteToDownloadAsync()
 	{
-		if (NowPlaying is not { } current || !RemoteBooks.Owns(current.Book.Id) || Library.Find(current.Book.Id) is not { } item
-			|| remoteBooks.ToLocalBook(current.Book.Id) is not { } file || !current.IsStreamed && file.Path == current.Book.Path)
+		if (NowPlaying is not { } current || !RemoteBooks.Owns(current.Book.Id) || Library.Find(current.Book.Id) is not { } item)
+			return;
+		var file = remoteBooks.ToLocalBook(current.Book.Id);
+		var downloaded = file is not null && (current.IsStreamed || file.Path != current.Book.Path);
+		// The voice playing was taken off the server: the first one listed takes over (streamed until it is here).
+		var replaced = file is null && remoteBooks.PlayingPath(current.Book.Id) is { } playing && playing != current.Book.Path;
+		if (!downloaded && !replaced)
 			return;
 		var wasPlaying = current.IsPlaying;
 		// Saves the place in the voice that was playing, before it is moved to the new one.
 		current.Dispose();
 		NowPlaying = null;
-		if (!await LoadAsync(item, showNowPlaying: false))
-			return;
+		await OpenRemoteBook(item, show: false);
 		if (wasPlaying && NowPlaying is { IsPlaying: false } player)
 			player.PlayPause();
 	}
@@ -1249,9 +1273,14 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			case "open" when parts.Length > 1 && Library.Find(parts[1]) is { IsDownloaded: true } openBook:
 				// Shows the player without playing: playback reports a position to Audible, which a look at the screen must not.
 				await LoadAsync(openBook, showNowPlaying: true);
-				// "open:ID:speed" also opens a sheet: speed, profile, mode, sleep or more.
+				// "open:ID:speed" also opens a sheet: speed, profile, mode, sleep or more; "open:ID:chapters" the chapter list.
 				if (parts.Length > 2 && NowPlaying is { } openPlayer)
-					openPlayer.OpenSheetCommand.Execute(parts[2]);
+				{
+					if (parts[2] == "chapters")
+						openPlayer.ShowChaptersCommand.Execute(null);
+					else
+						openPlayer.OpenSheetCommand.Execute(parts[2]);
+				}
 				break;
 			case "dedupevoiced":
 				Console.WriteLine($"LIBATION_TEST dedupevoiced: {voiced.RemoveDuplicates()} removed; left {string.Join(", ", voiced.Books.Select(b => $"{b.Title} ({b.VoiceName})"))}");
@@ -1475,6 +1504,14 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 					remoteBooks.Download(parts[2]);
 					var book = await remoteBooks.ToStreamedBookAsync(parts[2], CancellationToken.None) ?? throw new FileNotFoundException("no streamable book " + parts[2]);
 					var player = await OpenPlayerAsync(parts[2], () => NowPlayingViewModel.OpenAsync(book, settings, annotations: null, localAnnotations, listeningLog));
+					// "streambook:OUT:ASIN:show" shows the player too, and ":chapters" its chapter list.
+					if (player is not null && parts.Length > 3)
+					{
+						WireRecordedVoices(player);
+						CurrentPage = Page.NowPlaying;
+						if (parts[3] == "chapters")
+							player.ShowChaptersCommand.Execute(null);
+					}
 					answer = $"streamed {player?.Title}: {player?.Duration.TotalHours:0.00} h, {player?.Chapters.Count} chapters (first: {player?.Chapters.FirstOrDefault()?.Title}), opened in {(DateTime.UtcNow - started).TotalSeconds:0.0} s, playing {player?.IsPlaying}";
 				}
 				catch (Exception ex) { answer = "failed: " + ex; }

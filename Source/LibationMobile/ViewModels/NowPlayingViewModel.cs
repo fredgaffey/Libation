@@ -46,7 +46,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 	private static readonly TimeSpan FinishedThreshold = TimeSpan.FromSeconds(30);
 	private static readonly TimeSpan SaveInterval = TimeSpan.FromSeconds(10);
 
-	public LocalBook Book { get; }
+	public LocalBook Book { get; private set; }
 
 	/// <summary>Played from Audible over the network rather than from a download.</summary>
 	public bool IsStreamed => Book.IsStreamed;
@@ -58,7 +58,21 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 	public string? Author => Book.Author;
 	/// <summary>Long titles step down a size so they fit in two lines rather than crowding the controls.</summary>
 	public double TitleFontSize => Title.Length switch { <= 24 => 22, <= 40 => 19, _ => 17 };
-	public Bitmap? Cover { get; }
+	public Bitmap? Cover { get; private set; }
+
+	/// <summary>
+	/// A cover that arrived after the book opened (a My Books book's, fetched in the background): shown in the player,
+	/// on the lock screen and on the widget.
+	/// </summary>
+	public void SetCoverIfMissing(byte[] bytes)
+	{
+		if (Book.Cover is not null || LoadCover(bytes, 900) is not { } bitmap)
+			return;
+		Book = Book with { Cover = bytes };
+		Cover = bitmap;
+		OnPropertyChanged(nameof(Cover));
+		ShowMediaInfo();
+	}
 	public IReadOnlyList<Chapter> Chapters { get; }
 	public bool HasChapters => Chapters.Count > 1;
 	public TimeSpan Duration => player.Duration;

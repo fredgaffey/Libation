@@ -31,6 +31,9 @@ public partial class BookItemViewModel : ObservableObject
 	{
 		if (Book == book)
 			return;
+		// A new cover (a remote book's cover is named by its file): load it again.
+		if (book.CoverUrl != Book.CoverUrl)
+			coverRequested = false;
 		Book = book;
 		SearchableText = $"{book.Title} {book.Subtitle} {book.Authors} {book.Narrators}";
 		OnPropertyChanged(string.Empty);
@@ -54,6 +57,16 @@ public partial class BookItemViewModel : ObservableObject
 				_ = LoadCoverAsync();
 			}
 			return cover;
+		}
+	}
+
+	/// <summary>No cover shown yet: ask again (a remote book's cover arrives after its row).</summary>
+	public void ReloadCoverIfMissing()
+	{
+		if (cover is null && coverRequested)
+		{
+			coverRequested = false;
+			OnPropertyChanged(nameof(Cover));
 		}
 	}
 
@@ -770,7 +783,11 @@ public partial class LibraryViewModel : ObservableObject
 	public async Task<LocalBook> ToStreamedBookAsync(BookItemViewModel item, CancellationToken token)
 		=> await BookStreamer.OpenAsync(account.GetApiAsync, item.Book, catalog, settings, token);
 
-	public Task<byte[]?> GetCoverBytesAsync(BookItemViewModel item) => catalog.GetCoverAsync(item.Book);
+	public Task<byte[]?> GetCoverBytesAsync(BookItemViewModel item) => LoadCoverBytes(item.Book);
+
+	/// <summary>A row's cover: Audible's, cached by the catalog, or a remote book's, kept with the book.</summary>
+	private Task<byte[]?> LoadCoverBytes(CatalogBook book)
+		=> RemoteBooks.Owns(book.Asin) ? Remote?.GetCoverAsync(book.Asin) ?? Task.FromResult<byte[]?>(null) : catalog.GetCoverAsync(book);
 
 	private void RefreshItem(BookItemViewModel item) => item.Refresh(settings.GetPosition(item.Book.Asin), settings.GetBookSpeed(item.Book.Asin) ?? settings.Speed);
 
@@ -795,7 +812,7 @@ public partial class LibraryViewModel : ObservableObject
 		allBooks = books
 			.Select(b => existing.TryGetValue(b.Asin, out var item)
 				? item
-				: new BookItemViewModel(b, catalog.IsDownloaded(b.Asin) ? DownloadState.Downloaded : DownloadState.NotDownloaded, catalog.GetCoverAsync))
+				: new BookItemViewModel(b, catalog.IsDownloaded(b.Asin) ? DownloadState.Downloaded : DownloadState.NotDownloaded, LoadCoverBytes))
 			.ToList();
 		var latest = books.ToDictionary(b => b.Asin);
 		foreach (var item in allBooks)
@@ -806,7 +823,11 @@ public partial class LibraryViewModel : ObservableObject
 			{
 				var (have, total) = remoteBooks.Progress(item.Book.Asin);
 				item.State = have >= total ? DownloadState.Downloaded : remoteBooks.IsDownloading(item.Book.Asin) ? DownloadState.Downloading : DownloadState.NotDownloaded;
-				item.DownloadProgress = remoteBooks.Fraction(item.Book.Asin);
+				// On the same scale as an Audible download's, whose last tenth is making the file playable: a remote
+				// file plays as it is, so its download is the whole bar's first 90%.
+				item.DownloadProgress = remoteBooks.Fraction(item.Book.Asin) * BookDownloader.DOWNLOAD_SHARE;
+				RefreshItem(item);
+				item.ReloadCoverIfMissing();
 			}
 		}
 		ApplySort();

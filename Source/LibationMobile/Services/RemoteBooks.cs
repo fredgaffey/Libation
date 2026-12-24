@@ -47,7 +47,7 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 	/// <summary>A voice id as a name in the menu: "bm_george" is George.</summary>
 	public static string VoiceName(string id) => id switch
 	{
-		"espeak" => "eSpeak (fast)",
+		_ when id.StartsWith("espeak", StringComparison.OrdinalIgnoreCase) => "eSpeak",
 		_ when id.IndexOf('_') is > 0 and var u && u < id.Length - 1 => char.ToUpperInvariant(id[u + 1]) + id[(u + 2)..],
 		_ => id,
 	};
@@ -83,17 +83,16 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 			throw new InvalidDataException($"book.json is version {version}; this app reads version {VERSION}. Update the app.");
 		var id = Text(root, "id") ?? throw new InvalidDataException("book.json has no id.");
 		// book.m4b.json: {"version":1,"id","title","seconds","files":{"espeak":{"file","bytes","seconds"},…}}, listing a
-		// voice only once its file is all uploaded. eSpeak first if there, else the first listed.
+		// voice only once its file is all uploaded, best first: the first listed is the one played unless another is chosen.
 		if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Object)
 		{
 			var title = Text(root, "title") ?? id;
 			var listed = files.EnumerateObject()
 				.Where(f => Text(f.Value, "file") is not null)
 				.Select(f => (Voice: f.Name, Chapter: new RemoteChapter(title, Text(f.Value, "file")!, Number(f.Value, "seconds") ?? Number(root, "seconds") ?? 0, (long)(Number(f.Value, "bytes") ?? 0))))
-				.OrderBy(f => f.Voice == "espeak" ? 0 : 1)
 				.ToList();
 			return new RemoteBookManifest(id, title, Text(root, "author"), Text(root, "narrator"),
-				Number(root, "seconds") ?? listed.FirstOrDefault().Chapter?.Seconds ?? 0, listed.Take(1).Select(f => f.Chapter).ToList())
+				listed.FirstOrDefault().Chapter?.Seconds ?? Number(root, "seconds") ?? 0, listed.Take(1).Select(f => f.Chapter).ToList())
 			{
 				IsSingleFile = true,
 				Files = listed.ToDictionary(f => f.Voice, f => f.Chapter),
@@ -173,12 +172,13 @@ public class RemoteBooks
 		/// <summary>The chapter the player wants next; downloaded before the rest.</summary>
 		public volatile int Wanted = -1;
 		public DateTime WantedAt;
-		public readonly Dictionary<string, DateTimeOffset> FailedAt = new();
 		public Task? Worker;
 		/// <summary>The voice chosen in the player (voice.txt); null is the best recording of each chapter.</summary>
 		public string? Voice
 		{
-			get => File.Exists(Path.Combine(Folder, "voice.txt")) && File.ReadAllText(Path.Combine(Folder, "voice.txt")).Trim() is { Length: > 0 } v ? v : null;
+			get => File.Exists(Path.Combine(Folder, "voice.txt")) && File.ReadAllText(Path.Combine(Folder, "voice.txt")).Trim() is { Length: > 0 } v
+				// A voice taken off the server is no longer a choice: the first one listed plays instead.
+				&& (!Manifest.IsSingleFile || Manifest.Files.ContainsKey(v)) ? v : null;
 			set { if (value is null) File.Delete(Path.Combine(Folder, "voice.txt")); else File.WriteAllText(Path.Combine(Folder, "voice.txt"), value); }
 		}
 		/// <summary>The book in the chosen voice: what is downloaded.</summary>
@@ -205,6 +205,21 @@ public class RemoteBooks
 			get => File.Exists(Path.Combine(Folder, "playing-voice.txt")) && File.ReadAllText(Path.Combine(Folder, "playing-voice.txt")).Trim() is { Length: > 0 } v ? v : null;
 			set { if (value is null) File.Delete(Path.Combine(Folder, "playing-voice.txt")); else File.WriteAllText(Path.Combine(Folder, "playing-voice.txt"), value); }
 		}
+		/// <summary>
+		/// The file the saved place belongs to (playing-file.txt): with <see cref="PlayingVoice"/>, so the place can still be
+		/// moved after that voice is taken off the server, from its chapter list kept here.
+		/// </summary>
+		public string? PlayingFile
+		{
+			get => File.Exists(Path.Combine(Folder, "playing-file.txt")) && File.ReadAllText(Path.Combine(Folder, "playing-file.txt")).Trim() is { Length: > 0 } v ? v : null;
+			set { if (value is null) File.Delete(Path.Combine(Folder, "playing-file.txt")); else File.WriteAllText(Path.Combine(Folder, "playing-file.txt"), value); }
+		}
+		/// <summary>When each file that failed may be tried again, and how many times in a row it has failed.</summary>
+		public readonly Dictionary<string, (DateTimeOffset RetryAt, int Failures)> Retry = new();
+		/// <summary>The cover and the companion are on the phone (or the book has none), else when to try again.</summary>
+		public bool ExtrasDone;
+		public DateTimeOffset ExtrasRetryAt;
+		public int ExtrasFailures;
 		/// <summary>The voice id of a single-file manifest's one file.</summary>
 		public string? VoiceOf(RemoteBookManifest m)
 			=> m.IsSingleFile && m.Chapters is [var f] ? Manifest.Files.FirstOrDefault(p => p.Value.File == f.File).Key : null;
@@ -232,17 +247,54 @@ public class RemoteBooks
 
 	/// <summary>The book's own files in its folder, beside the chapters.</summary>
 	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt",
-		"companion.pdf", "companion-marks.json", "companion-source.txt"];
+		"playing-file.txt", "companion.pdf", "companion-marks.json", "companion-source.txt"];
 
 	public static bool Owns(string asin) => asin.StartsWith(ASIN_PREFIX, StringComparison.Ordinal);
 
 	/// <summary>The books, as library rows.</summary>
 	public IReadOnlyList<CatalogBook> CatalogBooks()
 	{
+		List<Entry> all;
 		lock (locker)
-			return books.Values.Select(e => new CatalogBook(ASIN_PREFIX + e.Manifest.Id, e.Manifest.Title, null, e.Manifest.Author ?? "",
-				e.Manifest.Narrator, (int)Math.Round(e.Manifest.Seconds / 60),
-				e.Manifest.Cover is { } cover ? new Uri(new Uri(e.Source), cover).ToString() : null, e.Added)).ToList();
+			all = books.Values.ToList();
+		// The cover's address is not given (it holds the server's secret): the row asks GetCoverAsync, which keeps it here.
+		return all.Select(e =>
+		{
+			var shown = Shown(e);
+			return new CatalogBook(ASIN_PREFIX + e.Manifest.Id, shown.Title, null, shown.Author ?? "", shown.Narrator,
+				(int)Math.Round(shown.Seconds / 60), e.Manifest.Cover, e.Added);
+		}).ToList();
+	}
+
+	/// <summary>
+	/// The book as the row, the player and the lock screen show it: a whole-book file's narrator is the voice playing
+	/// ("George"), and its length that voice's, since voices read at different speeds.
+	/// </summary>
+	private static RemoteBookManifest Shown(Entry e)
+	{
+		var playing = e.Playing;
+		return e.VoiceOf(playing) is { } voice ? playing with { Narrator = RemoteBookManifest.VoiceName(voice) } : playing;
+	}
+
+	private static string? CoverPath(Entry e)
+		=> e.Manifest.Cover is { } cover ? Path.Combine(e.Folder, string.Concat(cover.Split(Path.GetInvalidFileNameChars()))) : null;
+
+	/// <summary>The cover on the phone, or null until it has been fetched (in the background, with the downloads).</summary>
+	public async Task<byte[]?> GetCoverAsync(string asin)
+	{
+		if (Find(asin) is not { } e || CoverPath(e) is not { } path)
+			return null;
+		if (File.Exists(path))
+			try { return await File.ReadAllBytesAsync(path); }
+			catch (IOException) { return null; }
+		Start(e);
+		return null;
+	}
+
+	private byte[]? CoverBytes(Entry e)
+	{
+		try { return CoverPath(e) is { } path && File.Exists(path) ? File.ReadAllBytes(path) : null; }
+		catch (IOException) { return null; }
 	}
 
 	/// <summary>Chapters on the phone, and how many there are.</summary>
@@ -412,10 +464,10 @@ public class RemoteBooks
 		if (Find(asin) is not { } e || !e.Manifest.IsSingleFile || e.VoiceOf(e.Playing) is not { } voice)
 			return;
 		var before = e.PlayingVoice;
-		if (before is not null && before != voice && e.Manifest.Files.TryGetValue(before, out var oldFile) && e.Manifest.Files.TryGetValue(voice, out var newFile)
-			&& settings.GetPosition(asin) is { } saved)
+		var newFile = e.Manifest.Files[voice];
+		if (before is not null && before != voice && settings.GetPosition(asin) is { } saved)
 		{
-			var from = await ChaptersOfAsync(e, oldFile);
+			var from = await ChaptersBeforeAsync(e, before);
 			var to = await ChaptersOfAsync(e, newFile);
 			if (from.Count > 0 && to.Count > 0)
 			{
@@ -423,17 +475,70 @@ public class RemoteBooks
 				Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, place {saved:hh\\:mm\\:ss} to {moved:hh\\:mm\\:ss}");
 				settings.SetPosition(asin, moved);
 			}
+			else
+				Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, no chapter list to move the place by; it stays at {saved:hh\\:mm\\:ss}");
 		}
 		e.PlayingVoice = voice;
+		e.PlayingFile = newFile.File;
 		// The new voice has taken over: the files of the others go (the one being downloaded stays).
+		Tidy(e, keepOtherVoices: false);
+	}
+
+	/// <summary>
+	/// The chapters of the voice played before: from the server's list if it is still there, else from its chapter list
+	/// kept here (a voice taken off the server). Empty if neither.
+	/// </summary>
+	private async Task<IReadOnlyList<Mpeg4Lib.Chapter>> ChaptersBeforeAsync(Entry e, string voice)
+	{
+		try
+		{
+			if (e.Manifest.Files.TryGetValue(voice, out var listed))
+				return await ChaptersOfAsync(e, listed);
+			// Its file name, if it was recorded; else the one kept chapter list that belongs to no file listed now.
+			var listedFiles = e.Manifest.Files.Values.Select(f => Path.GetFileName(ChaptersFile(e, f))).ToHashSet();
+			var saved = e.PlayingFile is { } file ? [ChaptersFile(e, new RemoteChapter("", file, 0, 0))]
+				: Directory.GetFiles(e.Folder, "chapters-*.json").Where(f => !listedFiles.Contains(Path.GetFileName(f))).ToArray();
+			if (saved is [var only] && File.Exists(only)
+				&& JsonSerializer.Deserialize(File.ReadAllText(only), RemoteJsonContext.Default.ListSavedChapter) is { Count: > 0 } list)
+				return LibraryCatalog.FromSaved(list) ?? [];
+		}
+		catch (Exception ex) when (ex is IOException or JsonException or HttpRequestException)
+		{
+			Console.WriteLine($"Remote book {e.Manifest.Id}: the chapters of {voice} could not be read: {Redact(e, ex.Message)}");
+		}
+		return [];
+	}
+
+	/// <summary>
+	/// Delete what the book no longer needs, part-downloaded files too: a voice taken off the server, a recording replaced
+	/// under a new name, an old cover. Kept: the book's own files, every chapter list (small, and they move the place
+	/// between voices), the cover, the file the place belongs to, and the voices chosen and playing; the other listed
+	/// voices too unless <paramref name="keepOtherVoices"/> is false (once a new voice has taken over).
+	/// </summary>
+	private static void Tidy(Entry e, bool keepOtherVoices)
+	{
 		var keep = new[] { e.Playing, e.Target }.SelectMany(m => m.Chapters).Select(c => Path.GetFileName(ChapterPath(e, c))).ToHashSet();
-		foreach (var other in e.Manifest.Files.Values.Select(f => ChapterPath(e, f)).Where(f => !keep.Contains(Path.GetFileName(f))))
+		if (keepOtherVoices)
+			keep.UnionWith(e.Manifest.Chapters.SelectMany(c => c.Voices.Values.Prepend(c)).Concat(e.Manifest.Files.Values).Select(c => Path.GetFileName(ChapterPath(e, c))));
+		if (e.PlayingFile is { } playing)
+			keep.Add(Path.GetFileName(ChapterPath(e, new RemoteChapter("", playing, 0, 0))));
+		if (CoverPath(e) is { } cover)
+			keep.Add(Path.GetFileName(cover));
+		keep.UnionWith(Metadata);
+		foreach (var file in Directory.GetFiles(e.Folder))
+		{
+			var name = Path.GetFileName(file);
+			var whole = name.EndsWith(".partial", StringComparison.Ordinal) ? name[..^".partial".Length] : name;
+			if (keep.Contains(whole) || name.StartsWith("chapters-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal)
+				|| Metadata.Contains(whole))
+				continue;
 			try
 			{
-				File.Delete(other);
-				File.Delete(other + ".partial");
+				File.Delete(file);
+				Console.WriteLine($"Remote book {e.Manifest.Id}: removed {name}, no longer needed");
 			}
-			catch (IOException) { }
+			catch (IOException) { /* in use: next time */ }
+		}
 	}
 
 	/// <summary>A whole-book file's chapters: saved beside it, else from the file on the phone, else from the server.</summary>
@@ -489,8 +594,14 @@ public class RemoteBooks
 	/// </summary>
 	public async Task FetchCompanionAsync(string asin)
 	{
-		if (Find(asin) is not { } e || e.Manifest.Companion is not { } companion)
-			return;
+		if (Find(asin) is { } e)
+			await FetchCompanionAsync(e);
+	}
+
+	private async Task<bool> FetchCompanionAsync(Entry e)
+	{
+		if (e.Manifest.Companion is not { } companion)
+			return true;
 		try
 		{
 			var pdf = Path.Combine(e.Folder, "companion.pdf");
@@ -508,10 +619,13 @@ public class RemoteBooks
 				File.WriteAllText(source, companion.Pdf);
 			}
 			File.Move(marksPartial, Path.Combine(e.Folder, "companion-marks.json"), overwrite: true);
+			return true;
 		}
 		catch (Exception ex)
 		{
-			Console.WriteLine($"Remote book {e.Manifest.Id}: companion could not be fetched: {Redact(e, ex.Message)}");
+			// Tried again by itself with the downloads (FetchExtrasAsync); the book plays without it meanwhile.
+			Console.WriteLine($"Remote book {e.Manifest.Id}: companion not fetched yet: {Redact(e, ex.Message)}");
+			return false;
 		}
 	}
 
@@ -585,10 +699,19 @@ public class RemoteBooks
 		e.Wanted = chapter;
 		e.WantedAt = DateTime.UtcNow;
 		if (e.Playing.Chapters.Count > 0)
-			lock (e.FailedAt)
-				e.FailedAt.Remove(e.Playing.Chapters[Math.Clamp(chapter, 0, e.Playing.Chapters.Count - 1)].File);
+			lock (e.Retry)
+				e.Retry.Remove(e.Playing.Chapters[Math.Clamp(chapter, 0, e.Playing.Chapters.Count - 1)].File);
 		Start(e);
 	}
+
+	/// <summary>
+	/// How long to wait after a file failed: a 404 is a file still being uploaded, tried every 2 minutes; a dropped or
+	/// stalled connection is tried again soon, then less often (15 s, 30 s, 1 min, 2 min). The download resumes where it stopped.
+	/// </summary>
+	internal static TimeSpan RetryDelay(Exception ex, int failures)
+		=> ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } || ex is InvalidDataException
+			? RetryAfter
+			: TimeSpan.FromSeconds(Math.Min(RetryAfter.TotalSeconds, 15 * Math.Pow(2, Math.Max(0, failures - 1))));
 
 	private async Task DownloadAllAsync(Entry e)
 	{
@@ -597,22 +720,22 @@ public class RemoteBooks
 		{
 			if (DateTimeOffset.UtcNow - e.ManifestRead > ManifestEvery)
 				await RereadManifestAsync(e);
+			// The cover and the companion first: small, and the row and the player show them.
+			if (!e.ExtrasDone && DateTimeOffset.UtcNow >= e.ExtrasRetryAt)
+				await FetchExtrasAsync(e);
 			var manifest = e.Target;
 			var next = NextToFetch(e, manifest);
 			if (next is null)
 			{
 				// Everything here, or the rest failing for now: wait for a retry, a wish from the player, or a new book.json.
-				if (manifest.Chapters.Count > 0 && manifest.Chapters.All(c => File.Exists(ChapterPath(e, c))))
-				{
-					RemoveStale(e, manifest);
+				var allHere = manifest.Chapters.Count > 0 && manifest.Chapters.All(c => File.Exists(ChapterPath(e, c)));
+				if (allHere)
+					Tidy(e, keepOtherVoices: true);
+				if ((allHere || !e.DownloadAll && e.Wanted < 0) && e.ExtrasDone)
 					return;
-				}
-				if (!e.DownloadAll && e.Wanted < 0)
-					return;
-				await e.Wake.WaitAsync(RetryAfter);
-				lock (e.FailedAt)
-					e.FailedAt.Clear();
-				await RereadManifestAsync(e);
+				await e.Wake.WaitAsync(NextRetry(e));
+				if (!allHere && !e.Retry.Values.Any(r => r.RetryAt > DateTimeOffset.UtcNow.AddSeconds(1)))
+					await RereadManifestAsync(e);
 				continue;
 			}
 			var (index, chapter) = next.Value;
@@ -625,26 +748,76 @@ public class RemoteBooks
 				if (chapter.Bytes > 0 && length != chapter.Bytes)
 				{
 					File.Delete(partial);
-					throw new IOException($"got {length} bytes, book.json says {chapter.Bytes}");
+					throw new InvalidDataException($"got {length} bytes, book.json says {chapter.Bytes}");
 				}
 				File.Move(partial, path, overwrite: true);
+				lock (e.Retry)
+					e.Retry.Remove(chapter.File);
 				if (e.Wanted == index)
 					e.Wanted = -1;
 				Changed?.Invoke();
 			}
 			catch (Exception ex)
 			{
-				// Not uploaded yet (404), recorded again under a new name, or no signal: later.
-				Console.WriteLine($"Remote book {e.Manifest.Id}, chapter {index + 1}: {Redact(e, ex.Message)}");
-				lock (e.FailedAt)
-					e.FailedAt[chapter.File] = DateTimeOffset.UtcNow;
+				// Not uploaded yet (404), recorded again under a new name, or no signal: later, by itself.
+				int failures;
+				lock (e.Retry)
+				{
+					failures = (e.Retry.TryGetValue(chapter.File, out var r) ? r.Failures : 0) + 1;
+					e.Retry[chapter.File] = (DateTimeOffset.UtcNow + RetryDelay(ex, failures), failures);
+				}
+				var have = File.Exists(partial) ? new FileInfo(partial).Length : 0;
+				Console.WriteLine($"Remote book {e.Manifest.Id}, {chapter.File}: {Redact(e, ex.Message)} ({have / 1e6:0} of {chapter.Bytes / 1e6:0} MB here, try {failures}; again in {RetryDelay(ex, failures).TotalSeconds:0} s)");
 				if (e.Wanted == index)
 					e.Wanted = -1;
 			}
 		}
 	}
 
-	/// <summary>The chapter the player wants, else the first missing one in order, skipping those that failed lately.</summary>
+	/// <summary>Until the soonest retry, at least 5 s, at most <see cref="RetryAfter"/>.</summary>
+	private static TimeSpan NextRetry(Entry e)
+	{
+		var now = DateTimeOffset.UtcNow;
+		var soonest = now + RetryAfter;
+		lock (e.Retry)
+			foreach (var (at, _) in e.Retry.Values)
+				if (at < soonest)
+					soonest = at;
+		if (!e.ExtrasDone && e.ExtrasRetryAt < soonest)
+			soonest = e.ExtrasRetryAt;
+		return TimeSpan.FromSeconds(Math.Clamp((soonest - now).TotalSeconds, 5, RetryAfter.TotalSeconds));
+	}
+
+	/// <summary>The cover and the companion, tried again by themselves (30 s, then less often) until they are here.</summary>
+	private async Task FetchExtrasAsync(Entry e)
+	{
+		var ok = await FetchCoverAsync(e) & await FetchCompanionAsync(e);
+		e.ExtrasDone = ok;
+		e.ExtrasFailures = ok ? 0 : e.ExtrasFailures + 1;
+		e.ExtrasRetryAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Math.Min(RetryAfter.TotalSeconds, 30 * Math.Pow(2, e.ExtrasFailures - 1)));
+	}
+
+	/// <summary>The cover named in book.m4b.json, kept under its own name, so a new name is a new picture.</summary>
+	private async Task<bool> FetchCoverAsync(Entry e)
+	{
+		if (CoverPath(e) is not { } path || File.Exists(path))
+			return true;
+		try
+		{
+			await BookDownloader.DownloadFileAsync(new Uri(new Uri(e.Source), Uri.EscapeDataString(e.Manifest.Cover!)).ToString(), path + ".partial", _ => { }, CancellationToken.None, USER_AGENT);
+			File.Move(path + ".partial", path, overwrite: true);
+			Console.WriteLine($"Remote book {e.Manifest.Id}: cover {e.Manifest.Cover} fetched, {new FileInfo(path).Length / 1024} KB");
+			Changed?.Invoke();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"Remote book {e.Manifest.Id}: cover not fetched yet: {Redact(e, ex.Message)}");
+			return false;
+		}
+	}
+
+	/// <summary>The chapter the player wants, else the first missing one in order, skipping those waiting to be tried again.</summary>
 	private static (int, RemoteChapter)? NextToFetch(Entry e, RemoteBookManifest manifest)
 	{
 		bool Ready(int i)
@@ -652,8 +825,8 @@ public class RemoteBooks
 			var c = manifest.Chapters[i];
 			if (File.Exists(ChapterPath(e, c)))
 				return false;
-			lock (e.FailedAt)
-				return !e.FailedAt.TryGetValue(c.File, out var at) || DateTimeOffset.UtcNow - at > RetryAfter;
+			lock (e.Retry)
+				return !e.Retry.TryGetValue(c.File, out var r) || DateTimeOffset.UtcNow >= r.RetryAt;
 		}
 		var wanted = e.Wanted;
 		if (wanted >= 0 && wanted < manifest.Chapters.Count && Ready(wanted))
@@ -678,11 +851,19 @@ public class RemoteBooks
 			if (manifest.Id != e.Manifest.Id)
 				throw new InvalidDataException("book.json now has another id");
 			File.WriteAllText(Path.Combine(e.Folder, "book.json"), json);
-			var changed = manifest != e.Manifest && !manifest.Chapters.SelectMany(c => c.Voices.Values.Prepend(c)).Select(c => c.File)
-				.SequenceEqual(e.Manifest.Chapters.SelectMany(c => c.Voices.Values.Prepend(c)).Select(c => c.File));
+			static IEnumerable<string> Names(RemoteBookManifest m) => m.Chapters.SelectMany(c => c.Voices.Values.Prepend(c)).Concat(m.Files.Values)
+				.Select(c => c.File).Append(m.Cover ?? "").Append(m.Companion?.Pdf ?? "").Append(m.Companion?.Marks ?? "")
+				.Append(m.Title).Append(m.Author ?? "").Append(m.Narrator ?? "");
+			var changed = !Names(manifest).SequenceEqual(Names(e.Manifest));
+			var extrasChanged = manifest.Cover != e.Manifest.Cover || manifest.Companion != e.Manifest.Companion;
 			e.Manifest = manifest;
+			if (extrasChanged)
+				(e.ExtrasDone, e.ExtrasFailures, e.ExtrasRetryAt) = (false, 0, DateTimeOffset.MinValue);
 			if (changed)
+			{
+				Tidy(e, keepOtherVoices: true);
 				Changed?.Invoke();
+			}
 		}
 		catch (Exception ex)
 		{
@@ -698,37 +879,24 @@ public class RemoteBooks
 		return text.Replace(e.Source, "BASE/book.json").Replace(folder, "BASE/").Replace(new Uri(e.Source).Host, "HOST");
 	}
 
-	/// <summary>Chapter files no longer listed (recorded again under a new name).</summary>
-	private static void RemoveStale(Entry e, RemoteBookManifest manifest)
-	{
-		// Recordings in other voices stay: switching back should not fetch them again.
-		var keep = e.Manifest.Chapters.SelectMany(c => c.Voices.Values.Prepend(c)).Concat(e.Manifest.Files.Values).Select(c => Path.GetFileName(ChapterPath(e, c))).ToHashSet();
-		keep.UnionWith(Directory.GetFiles(e.Folder, "chapters-*.json").Select(Path.GetFileName)!);
-		keep.UnionWith(Metadata);
-		foreach (var file in Directory.GetFiles(e.Folder))
-			if (!keep.Contains(Path.GetFileName(file)) && !file.EndsWith(".partial", StringComparison.Ordinal))
-				try { File.Delete(file); }
-				catch (IOException) { /* in use: next time */ }
-	}
-
 	/// <summary>The book for the player: its chapters on one timeline, played from the files as they arrive.</summary>
 	public LocalBook? ToLocalBook(string asin)
 	{
 		if (Find(asin) is not { } e)
 			return null;
-		var manifest = e.Playing;
+		var manifest = Shown(e);
 		if (manifest.IsSingleFile)
 		{
 			// An ordinary downloaded audiobook file: the player reads its chapter marks itself.
 			if (manifest.Chapters is not [var file] || !File.Exists(ChapterPath(e, file)))
 				return null;
-			return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), null);
+			return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), CoverBytes(e));
 		}
 		var info = new Mpeg4Lib.ChapterInfo();
 		foreach (var c in manifest.Chapters)
 			info.AddChapter(c.Title, TimeSpan.FromSeconds(c.Seconds));
 		return new LocalBook(asin, Path.Combine(e.Folder, "book.json"), manifest.Title, manifest.Author, manifest.Narrator,
-			TimeSpan.FromSeconds(manifest.Seconds), null, info.Chapters.ToList(),
+			TimeSpan.FromSeconds(manifest.Seconds), CoverBytes(e), info.Chapters.ToList(),
 			() => new ChapteredFileSource(manifest, c => ChapterPath(e, c), i => Want(asin, i)));
 	}
 
@@ -739,7 +907,7 @@ public class RemoteBooks
 	/// </summary>
 	public async Task<LocalBook?> ToStreamedBookAsync(string asin, CancellationToken token)
 	{
-		if (Find(asin) is not { } e || e.Playing is not { IsSingleFile: true, Chapters: [var file] } manifest)
+		if (Find(asin) is not { } e || Shown(e) is not { IsSingleFile: true, Chapters: [var file] } manifest)
 			return null;
 		var url = ChapterUrl(e, file);
 		Task<Uri> Renew(CancellationToken _) => Task.FromResult(url);
@@ -764,7 +932,7 @@ public class RemoteBooks
 		// Only the header while opening; then read ahead as it plays.
 		http.ReadAheadEnabled = false;
 		var opened = false;
-		return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), null, chapters,
+		return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), CoverBytes(e), chapters,
 			OpenSource: () =>
 			{
 				if (opened)

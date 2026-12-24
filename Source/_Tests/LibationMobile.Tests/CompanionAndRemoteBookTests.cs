@@ -85,18 +85,31 @@ public class CompanionAndRemoteBookTests
 		=> Assert.ThrowsExactly<InvalidDataException>(() => RemoteBookManifest.Parse("""{"version":1,"id":"x","chapters":[]}"""));
 
 	[TestMethod]
-	public void Whole_book_files_are_voices_eSpeak_first()
+	public void Whole_book_files_are_voices_in_the_listed_order()
 	{
 		var book = RemoteBookManifest.Parse("""
-			{"version":1,"id":"ardu","title":"ArduPilot","seconds":70984,
-			 "files":{"bm_george":{"file":"g.m4b","bytes":9,"seconds":136800},"espeak":{"file":"e.m4b","bytes":5,"seconds":70984}}}
+			{"version":1,"id":"ardu","title":"ArduPilot","seconds":1,
+			 "files":{"bm_george":{"file":"g.m4b","bytes":9,"seconds":136800},"espeak_v2":{"file":"e.m4b","bytes":5,"seconds":70984}}}
 			""");
 		Assert.IsTrue(book.IsSingleFile);
-		Assert.AreEqual("e.m4b", book.Chapters.Single().File);
-		Assert.AreEqual("g.m4b", book.ForVoice("bm_george").Chapters.Single().File);
-		Assert.AreEqual(136800, book.ForVoice("bm_george").Seconds);
-		CollectionAssert.AreEquivalent(new[] { "eSpeak (fast)", "George" }, book.AvailableVoices().Select(v => v.Name).ToArray());
+		Assert.AreEqual("g.m4b", book.Chapters.Single().File);    // the first listed plays unless another is chosen
+		Assert.AreEqual(136800, book.Seconds);
+		Assert.AreEqual("e.m4b", book.ForVoice("espeak_v2").Chapters.Single().File);
+		Assert.AreEqual(70984, book.ForVoice("espeak_v2").Seconds);
+		CollectionAssert.AreEqual(new[] { "George", "eSpeak" }, book.AvailableVoices().Select(v => v.Name).ToArray());
 		Assert.AreEqual("Heart", RemoteBookManifest.VoiceName("af_heart"));
+		Assert.AreEqual("eSpeak", RemoteBookManifest.VoiceName("espeak"));
+	}
+
+	[TestMethod]
+	public void Dropped_connections_are_retried_sooner_than_missing_files()
+	{
+		var notFound = new System.Net.Http.HttpRequestException("404", null, System.Net.HttpStatusCode.NotFound);
+		var stalled = new System.IO.IOException("connection stalled");
+		Assert.AreEqual(120, RemoteBooks.RetryDelay(notFound, 1).TotalSeconds);
+		Assert.AreEqual(15, RemoteBooks.RetryDelay(stalled, 1).TotalSeconds);
+		Assert.AreEqual(60, RemoteBooks.RetryDelay(stalled, 3).TotalSeconds);
+		Assert.AreEqual(120, RemoteBooks.RetryDelay(stalled, 10).TotalSeconds);
 	}
 
 	[TestMethod]
@@ -161,5 +174,63 @@ public class CompanionAndRemoteBookTests
 			""");
 		Assert.AreEqual("cover.jpg", book.Cover);
 		Assert.AreEqual(("book.pdf", "marks.json"), book.Companion);
+	}
+
+	[TestMethod]
+	public async System.Threading.Tasks.Task A_voice_taken_off_the_server_hands_over_to_the_first_listed()
+	{
+		// Fred's phone: eSpeak part-downloaded and played, then removed from book.m4b.json; George is listed first.
+		var data = Path.Combine(Path.GetTempPath(), "remote-test-" + System.Guid.NewGuid().ToString("N"));
+		var folder = Path.Combine(data, "RemoteBooks", "ardu");
+		Directory.CreateDirectory(folder);
+		try
+		{
+			File.WriteAllText(Path.Combine(folder, "book.json"), """
+				{"version":1,"id":"ardu","title":"ArduPilot","author":"Claude","narrator":"AI voices","seconds":600,"cover":"cover-1.jpg",
+				 "files":{"bm_george":{"file":"g.m4b","bytes":4,"seconds":600},"af_heart":{"file":"h.m4b","bytes":4,"seconds":500}}}
+				""");
+			File.WriteAllText(Path.Combine(folder, "source.txt"), "http://127.0.0.1:9/book.m4b.json");
+			File.WriteAllText(Path.Combine(folder, "playing-voice.txt"), "espeak");
+			File.WriteAllText(Path.Combine(folder, "voice.txt"), "espeak");
+			File.WriteAllBytes(Path.Combine(folder, "e.m4b.partial"), new byte[100]);
+			File.WriteAllBytes(Path.Combine(folder, "g.m4b"), new byte[4]);
+			File.WriteAllBytes(Path.Combine(folder, "cover-1.jpg"), new byte[] { 1, 2, 3 });
+			File.WriteAllBytes(Path.Combine(folder, "cover-0.jpg"), new byte[] { 9 });
+			static string Saved(params (string Title, double Seconds)[] list)
+			{
+				var info = new Mpeg4Lib.ChapterInfo();
+				foreach (var (t, sec) in list)
+					info.AddChapter(t, System.TimeSpan.FromSeconds(sec));
+				return System.Text.Json.JsonSerializer.Serialize(LibraryCatalog.ToSaved(info));
+			}
+			File.WriteAllText(Path.Combine(folder, "chapters-e.json"), Saved(("1. Gyro", 100), ("2. Stick", 200)));
+			// The new recording has a preface first: numbers shift, titles match.
+			File.WriteAllText(Path.Combine(folder, "chapters-g.json"), Saved(("1. Preface", 50), ("2. Gyro", 150), ("3. Stick", 400)));
+
+			var settings = new MobileSettings(Path.Combine(data, "settings.json"));
+			settings.SetPosition("remote-ardu", System.TimeSpan.FromSeconds(200));    // half way through "Stick" in eSpeak
+			var books = new RemoteBooks(data);
+			CollectionAssert.AreEqual(new[] { "George", "Heart" }, books.Voices("remote-ardu").Choices.Select(c => c.Name).ToArray());
+			Assert.AreEqual("bm_george", books.Voices("remote-ardu").Chosen);
+			await books.PrepareOpenAsync("remote-ardu", settings);
+
+			Assert.AreEqual(400, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // half way through "Stick" in George
+			Assert.IsFalse(File.Exists(Path.Combine(folder, "e.m4b.partial")));
+			Assert.IsFalse(File.Exists(Path.Combine(folder, "cover-0.jpg")));
+			Assert.IsTrue(File.Exists(Path.Combine(folder, "cover-1.jpg")));
+			Assert.AreEqual("g.m4b", File.ReadAllText(Path.Combine(folder, "playing-file.txt")));
+			var row = books.CatalogBooks().Single();
+			Assert.AreEqual("George", row.Narrators);
+			Assert.AreEqual("Claude", row.Authors);
+			Assert.AreEqual(10, row.LengthMinutes);
+			var book = books.ToLocalBook("remote-ardu")!;
+			Assert.AreEqual("George", book.Narrator);
+			CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, book.Cover);
+			CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, await books.GetCoverAsync("remote-ardu"));
+		}
+		finally
+		{
+			Directory.Delete(data, recursive: true);
+		}
 	}
 }

@@ -219,6 +219,12 @@ public partial class BookDetailsViewModel : ObservableObject
 
 	private async Task LoadAsync(AudibleSeries store, LibraryViewModel library)
 	{
+		// A book from Fred's own server is not in Audible's store: no summary or series to look up, and nothing to say about it.
+		if (RemoteBooks.Owns(Item.Book.Asin))
+		{
+			IsLoading = false;
+			return;
+		}
 		try
 		{
 			var memberships = Item.Book.Series ?? [];
