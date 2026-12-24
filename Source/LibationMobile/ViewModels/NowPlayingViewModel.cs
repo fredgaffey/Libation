@@ -474,7 +474,7 @@ public partial class NowPlayingViewModel : ObservableObject, IDisposable
 		SleepTimerTick();
 		StatusTick();
 		if (Book.IsStreamed)
-			StreamText = IsPlaying && player.IsWaiting ? "Streaming · loading…" : "Streaming from Audible";
+			StreamText = IsPlaying && player.IsWaiting ? "Streaming · loading…" : RemoteBooks.Owns(Book.Id) ? "Streaming · downloading meanwhile" : "Streaming from Audible";
 		if (IsPlaying && DateTime.UtcNow - lastSaved > SaveInterval)
 			SavePosition();
 	}

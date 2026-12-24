@@ -36,6 +36,10 @@ public partial class AppDelegate : AvaloniaAppDelegate<App>
 		AudioBackend.OpenSource = path => new AudioPlayer.ReadAheadSource(new AppleAudioFileSource(path));
 		AudioBackend.OpenStream = stream => new AppleStreamSource(stream);
 		AudioBackend.CreateOutput = (sampleRate, channels, render) => new AppleAudioOutput(sampleRate, channels, render);
+#if DEBUG
+		if (Environment.GetEnvironmentVariable("LIBATION_SILENT_AUDIO") == "1")
+			AudioBackend.CreateOutput = (sampleRate, channels, render) => new SilentAudioOutput(sampleRate, channels, render);
+#endif
 		var mediaSession = new AppleMediaSession();
 		MediaSession.Platform = mediaSession;
 		HomeWidget.Platform = new AppleHomeWidget(mediaSession);

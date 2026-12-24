@@ -13,9 +13,9 @@ namespace LibationMobile.ViewModels;
 /// </summary>
 public partial class NowPlayingViewModel
 {
-	/// <summary>"" for none, else "speed", "listen", "profile", "mode", "sleep" or "more".</summary>
+	/// <summary>"" for none, else "speed", "listen", "profile", "mode", "sleep", "more" or "feedback".</summary>
 	[ObservableProperty]
-	[NotifyPropertyChangedFor(nameof(IsSheetOpen), nameof(IsSpeedSheet), nameof(IsProfileSheet), nameof(IsModeSheet), nameof(IsListenSheet), nameof(IsSleepSheet), nameof(IsMoreSheet))]
+	[NotifyPropertyChangedFor(nameof(IsSheetOpen), nameof(IsSpeedSheet), nameof(IsProfileSheet), nameof(IsModeSheet), nameof(IsListenSheet), nameof(IsSleepSheet), nameof(IsMoreSheet), nameof(IsFeedbackSheet))]
 	private string sheet = "";
 
 	public bool IsSheetOpen => Sheet.Length > 0;
@@ -29,6 +29,12 @@ public partial class NowPlayingViewModel
 
 	[RelayCommand]
 	private void OpenSheet(string name) => Sheet = Sheet == name ? "" : name;
+
+	partial void OnSheetChanged(string? oldValue, string newValue)
+	{
+		if (oldValue == "feedback" && newValue != "feedback")
+			FeedbackSheetClosed();
+	}
 
 	[RelayCommand]
 	private void CloseSheet() => Sheet = "";

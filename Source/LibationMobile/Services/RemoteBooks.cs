@@ -545,9 +545,9 @@ public class RemoteBooks
 	private async Task<IReadOnlyList<Mpeg4Lib.Chapter>> ChaptersOfAsync(Entry e, RemoteChapter file)
 	{
 		var path = ChapterPath(e, file);
-		if (File.Exists(path) && !File.Exists(ChaptersFile(e, file)))
+		if (File.Exists(path) && CachedChapters(e, file) is null)
 		{
-			var read = await AudioPlayer.AudioFileChapters.ReadAsync(path);
+			var read = (IReadOnlyList<Mpeg4Lib.Chapter>?)ChaptersOfFile(e, file) ?? await AudioPlayer.AudioFileChapters.ReadAsync(path);
 			if (read.Count > 0)
 			{
 				var info = new Mpeg4Lib.ChapterInfo(read[0].StartOffset);
@@ -559,6 +559,53 @@ public class RemoteBooks
 		}
 		var url = ChapterUrl(e, file);
 		return await ReadChaptersAsync(e, file, url, _ => Task.FromResult(url), CancellationToken.None);
+	}
+
+	/// <summary>
+	/// The chapter list kept for a file, unless it is plainly wrong: one that covers under 90% of the file's length was
+	/// read with the wrong clock by an older version of the app, and is read again.
+	/// </summary>
+	private static List<Mpeg4Lib.Chapter>? CachedChapters(Entry e, RemoteChapter file)
+	{
+		var saved = ChaptersFile(e, file);
+		try
+		{
+			if (!File.Exists(saved) || JsonSerializer.Deserialize(File.ReadAllText(saved), RemoteJsonContext.Default.ListSavedChapter) is not { Count: > 0 } list)
+				return null;
+			var chapters = LibraryCatalog.FromSaved(list);
+			if (chapters is null || file.Seconds > 0 && chapters.Sum(c => c.Duration.TotalSeconds) < 0.9 * file.Seconds)
+				return null;
+			return chapters;
+		}
+		catch (Exception ex) when (ex is IOException or JsonException)
+		{
+			return null;
+		}
+	}
+
+	private static void SaveChapters(Entry e, RemoteChapter file, IReadOnlyList<Mpeg4Lib.Chapter> chapters)
+	{
+		var info = new Mpeg4Lib.ChapterInfo(chapters[0].StartOffset);
+		foreach (var c in chapters)
+			info.AddChapter(c.Title, c.Duration);
+		File.WriteAllText(ChaptersFile(e, file), JsonSerializer.Serialize(LibraryCatalog.ToSaved(info), RemoteJsonContext.Default.ListSavedChapter));
+	}
+
+	/// <summary>A downloaded whole-book file's chapters from its Nero chapter box, kept for next time; null if it has none.</summary>
+	private static List<Mpeg4Lib.Chapter>? ChaptersOfFile(Entry e, RemoteChapter file)
+	{
+		try
+		{
+			using var stream = new FileStream(ChapterPath(e, file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+			if (Mp4Chapters.Read(stream) is not { Count: > 0 } chapters)
+				return null;
+			SaveChapters(e, file, chapters);
+			return chapters;
+		}
+		catch (IOException)
+		{
+			return null;
+		}
 	}
 
 	private static string ChaptersFile(Entry e, RemoteChapter file)
@@ -582,6 +629,9 @@ public class RemoteBooks
 			?? to[Math.Clamp((int)Math.Round(index * (to.Count - 1) / (double)Math.Max(1, from.Count - 1)), 0, to.Count - 1)];
 		return target.StartOffset + target.Duration * fraction;
 	}
+
+	/// <summary>The voice id of the whole-book file playing ("bm_george"), for notes on the book.</summary>
+	public string? PlayingVoice(string asin) => Find(asin) is { } e ? e.VoiceOf(e.Playing) : null;
 
 	/// <summary>Where the whole-book file being played is, to tell when another voice has taken over.</summary>
 	public string? PlayingPath(string asin)
@@ -890,7 +940,8 @@ public class RemoteBooks
 			// An ordinary downloaded audiobook file: the player reads its chapter marks itself.
 			if (manifest.Chapters is not [var file] || !File.Exists(ChapterPath(e, file)))
 				return null;
-			return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), CoverBytes(e));
+			return new LocalBook(asin, ChapterPath(e, file), manifest.Title, manifest.Author, manifest.Narrator, TimeSpan.FromSeconds(manifest.Seconds), CoverBytes(e),
+				CachedChapters(e, file) ?? ChaptersOfFile(e, file));
 		}
 		var info = new Mpeg4Lib.ChapterInfo();
 		foreach (var c in manifest.Chapters)
@@ -995,18 +1046,21 @@ public class RemoteBooks
 	private static async Task<List<Mpeg4Lib.Chapter>> ReadChaptersAsync(Entry e, RemoteChapter file, Uri url, Func<CancellationToken, Task<Uri>> renew, CancellationToken token)
 	{
 		var saved = ChaptersFile(e, file);
-		try
-		{
-			if (File.Exists(saved) && JsonSerializer.Deserialize(File.ReadAllText(saved), RemoteJsonContext.Default.ListSavedChapter) is { Count: > 0 } list)
-				return LibraryCatalog.FromSaved(list) ?? [];
-		}
-		catch (JsonException) { }
+		if (CachedChapters(e, file) is { } cached)
+			return cached;
 		try
 		{
 			var partial = ChapterPath(e, file) + ".partial";
 			using var http = (file.Bytes > 0 ? HttpRangeStream.OpenLocal(partial, file.Bytes, url, USER_AGENT, renew) : null)
 				?? await HttpRangeStream.OpenAsync(url, USER_AGENT, renew, token);
 			http.UseLocalFile(partial);
+			// The file's Nero chapter box first (exact times); the general reader if it has none.
+			var own = await Task.Run(() => Mp4Chapters.Read(http), token).WaitAsync(TimeSpan.FromSeconds(30), token);
+			if (own is { Count: > 0 })
+			{
+				SaveChapters(e, file, own);
+				return own;
+			}
 			var read = Task.Run(async () =>
 			{
 				using var mp4 = new AAXClean.Mp4File(http, http.Length);

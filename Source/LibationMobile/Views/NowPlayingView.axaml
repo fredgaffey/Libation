@@ -114,6 +114,10 @@
 				<Button Classes="transport" Width="48" Height="48" Command="{Binding OpenCompanionCommand}" IsVisible="{Binding HasCompanion}" ToolTip.Tip="PDF">
 					<PathIcon Data="{StaticResource IconDocument}" Width="18" Height="18" />
 				</Button>
+				<!-- A note for the book's next version: the place is taken at the tap (NowPlayingViewModel.Feedback.cs). -->
+				<Button Classes="transport" Width="48" Height="48" Command="{Binding StartFeedbackCommand}" ToolTip.Tip="Note">
+					<PathIcon Data="{StaticResource IconFeedback}" Width="19" Height="19" />
+				</Button>
 				<Button Classes="transport" Width="48" Height="48" Command="{Binding AddBookmarkCommand}" ToolTip.Tip="Bookmark">
 					<PathIcon Data="{StaticResource IconBookmark}" Width="18" Height="18" />
 				</Button>
@@ -494,6 +498,41 @@
 						<ToggleSwitch Grid.Column="1" IsChecked="{Binding IsAutoPauseOn, Mode=OneWay}" Command="{Binding ToggleAutoPauseCommand}" OnContent="" OffContent="" Margin="12,0,0,0" />
 					</Grid>
 					<Button Classes="quiet" HorizontalAlignment="Left" Padding="10,6" Content="Sleep settings and permissions" Command="{Binding MoreCommand}" CommandParameter="sleep-settings" />
+				</StackPanel>
+			</ScrollViewer>
+		</Border>
+		<Border x:Name="feedbackSheet" Classes="sheet" IsVisible="{Binding IsFeedbackSheet}">
+			<ScrollViewer x:Name="feedbackScroll" MaxHeight="620">
+				<StackPanel Spacing="12" Margin="20,10,20,24">
+					<Border Width="40" Height="4" CornerRadius="2" Background="{StaticResource Hairline}" HorizontalAlignment="Center" />
+					<TextBlock Text="Note" FontFamily="{StaticResource DisplayFont}" FontSize="22" />
+					<TextBlock Text="{Binding FeedbackPlace}" FontSize="13" Foreground="{StaticResource Dust}" TextWrapping="Wrap" />
+					<TextBox x:Name="feedbackBox" Text="{Binding FeedbackText}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="110" MaxLength="6000"
+						PlaceholderText="What should change here? Type, or tap the keyboard's microphone." TextInputOptions.AutoCapitalization="True" />
+					<Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+						<Button Grid.Column="1" Classes="quiet" Padding="14,8" Content="Cancel" Command="{Binding CloseSheetCommand}" />
+						<Button Grid.Column="2" Padding="22,8" CornerRadius="6" Background="{StaticResource Lamp}" Foreground="{StaticResource Ink}" FontWeight="SemiBold"
+							Content="Save" Command="{Binding SaveFeedbackCommand}" />
+					</Grid>
+					<Border Height="1" Background="{StaticResource Hairline}" IsVisible="{Binding HasFeedbackRows}" />
+					<TextBlock Text="Notes on this book" FontSize="15" IsVisible="{Binding HasFeedbackRows}" />
+					<ItemsControl ItemsSource="{Binding FeedbackRows}">
+						<ItemsControl.ItemTemplate>
+							<DataTemplate x:DataType="vm:FeedbackRow">
+								<Grid ColumnDefinitions="*,Auto" Margin="0,2">
+									<Button Classes="row" Background="Transparent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="4,8"
+										Command="{Binding $parent[ItemsControl].((vm:NowPlayingViewModel)DataContext).EditFeedbackCommand}" CommandParameter="{Binding}">
+										<StackPanel Spacing="2">
+											<TextBlock Text="{Binding Place}" FontSize="12" Foreground="{StaticResource Dust}" TextWrapping="Wrap" />
+											<TextBlock Text="{Binding Text}" FontSize="15" TextWrapping="Wrap" />
+										</StackPanel>
+									</Button>
+									<Button Grid.Column="1" Classes="quiet" Padding="10,6" Content="Delete" VerticalAlignment="Center"
+										Command="{Binding $parent[ItemsControl].((vm:NowPlayingViewModel)DataContext).DeleteFeedbackCommand}" CommandParameter="{Binding}" />
+								</Grid>
+							</DataTemplate>
+						</ItemsControl.ItemTemplate>
+					</ItemsControl>
 				</StackPanel>
 			</ScrollViewer>
 		</Border>

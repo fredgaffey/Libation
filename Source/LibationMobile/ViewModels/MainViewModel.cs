@@ -310,6 +310,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		var catalog = new LibraryCatalog(dataDirectory);
 		Transcripts = new TranscriptJobs(new BookTranscripts(dataDirectory), catalog.BookPath);
 		Library = new LibraryViewModel(catalog, account, new BookDownloader(catalog, settings), settings, annotations, listeningLog, pdfs);
+		FeedbackNotes.Current = new FeedbackNotes(dataDirectory);
+		FeedbackNotes.Current.Start();
 		remoteBooks = new RemoteBooks(dataDirectory);
 		Library.Remote = remoteBooks;
 		remoteBooks.Changed += () => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -631,6 +633,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	private void WireRecordedVoices(NowPlayingViewModel player)
 	{
 		var asin = player.Book.Id;
+		player.PlayingVoiceId = remoteBooks.PlayingVoice(asin);
 		void Show()
 		{
 			var (choices, chosen) = remoteBooks.Voices(asin);
@@ -1282,6 +1285,21 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 						openPlayer.OpenSheetCommand.Execute(parts[2]);
 				}
 				break;
+			// "note:ID[:TEXT]": open a downloaded book (not playing), tap the note button; with TEXT, save it and tap again, so the list shows.
+			case "note" when parts.Length > 1 && Library.Find(parts[1]) is { } noteBook:
+				await LoadAsync(noteBook, showNowPlaying: true);
+				if (NowPlaying is { } notePlayer)
+				{
+					notePlayer.StartFeedbackCommand.Execute(null);
+					if (parts.Length > 2)
+					{
+						notePlayer.FeedbackText = string.Join(":", parts[2..]);
+						notePlayer.SaveFeedbackCommand.Execute(null);
+						notePlayer.StartFeedbackCommand.Execute(null);
+					}
+					Console.WriteLine($"LIBATION_TEST note: {notePlayer.FeedbackRows.Count} notes; place {notePlayer.FeedbackPlace}");
+				}
+				break;
 			case "dedupevoiced":
 				Console.WriteLine($"LIBATION_TEST dedupevoiced: {voiced.RemoveDuplicates()} removed; left {string.Join(", ", voiced.Books.Select(b => $"{b.Title} ({b.VoiceName})"))}");
 				RefreshDownloads();
@@ -1511,6 +1529,11 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 						CurrentPage = Page.NowPlaying;
 						if (parts[3] == "chapters")
 							player.ShowChaptersCommand.Execute(null);
+						if (parts[3] == "note")
+						{
+							player.StartFeedbackCommand.Execute(null);
+							Console.WriteLine($"LIBATION_TEST note: place {player.FeedbackPlace}, voice {player.PlayingVoiceId}");
+						}
 					}
 					answer = $"streamed {player?.Title}: {player?.Duration.TotalHours:0.00} h, {player?.Chapters.Count} chapters (first: {player?.Chapters.FirstOrDefault()?.Title}), opened in {(DateTime.UtcNow - started).TotalSeconds:0.0} s, playing {player?.IsPlaying}";
 				}

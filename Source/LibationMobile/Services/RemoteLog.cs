@@ -214,6 +214,28 @@ public static class RemoteLog
 			_ = Task.Run(SendAsync);
 	}
 
+	/// <summary>
+	/// One line sent at once, apart from the batches, for what must not be lost (feedback notes, kept by the caller
+	/// until this says the server has it). Sending the same line again is harmless: the server keeps each
+	/// (device, time, kind, text) once. False when there is no log server or it could not be reached.
+	/// </summary>
+	public static async Task<bool> SendNowAsync(string kind, string text, long atMs)
+	{
+		if (config is null)
+			return false;
+		try
+		{
+			var batch = new Batch([new Line(atMs, kind, text)]);
+			using var content = new StringContent(JsonSerializer.Serialize(batch, RemoteLogJson.Default.Batch), Encoding.UTF8, "application/json");
+			using var response = await Http.PostAsync(config.Url + "/api/v1/logs", content);
+			return response.IsSuccessStatusCode;
+		}
+		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+		{
+			return false;
+		}
+	}
+
 	/// <summary>The app came to the front, or is leaving it: send now, and see if anything is asked.</summary>
 	public static void Nudge(bool checkCommands)
 	{
