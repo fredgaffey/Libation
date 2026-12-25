@@ -621,7 +621,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			if (!show)
 				return;
 			CurrentPage = Page.NowPlaying;
-			if (!NowPlaying!.IsPlaying)
+			if (!NowPlaying!.IsPlaying && !NowPlaying.HasVersionNotice)
 				NowPlaying.PlayPause();
 			AskVoiceOnFirstPlay(item);
 			return;
@@ -647,6 +647,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		var asin = player.Book.Id;
 		player.PlayingVoiceId = remoteBooks.PlayingVoice(asin);
+		if (remoteBooks.TakeVersionNotice(asin) is { } notice)
+			player.ShowVersionNotice(notice);
 		void Show()
 		{
 			var (choices, chosen) = remoteBooks.Voices(asin);
@@ -708,7 +710,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		current.Dispose();
 		NowPlaying = null;
 		await OpenRemoteBook(item, show: false);
-		if (wasPlaying && NowPlaying is { IsPlaying: false } player)
+		// A new version with no conversion guide waits for the listener to choose where to carry on.
+		if (wasPlaying && NowPlaying is { IsPlaying: false, HasVersionNotice: false } player)
 			player.PlayPause();
 	}
 
@@ -721,7 +724,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		if (NowPlaying?.Book.Id != item.Book.Asin && !await LoadAsync(item, showNowPlaying: true))
 			return;
 		CurrentPage = Page.NowPlaying;
-		if (!NowPlaying!.IsPlaying)
+		if (!NowPlaying!.IsPlaying && !NowPlaying.HasVersionNotice)
 			NowPlaying.PlayPause();
 	}
 
@@ -767,7 +770,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			}
 		}
 		CurrentPage = Page.NowPlaying;
-		if (!NowPlaying!.IsPlaying)
+		if (!NowPlaying!.IsPlaying && !NowPlaying.HasVersionNotice)
 			NowPlaying.PlayPause();
 	}
 
@@ -1108,7 +1111,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		if (NowPlaying?.Book.Id != row.Episode.Id && !await LoadEpisodeAsync(row, showNowPlaying: true))
 			return;
 		CurrentPage = Page.NowPlaying;
-		if (!NowPlaying!.IsPlaying)
+		if (!NowPlaying!.IsPlaying && !NowPlaying.HasVersionNotice)
 			NowPlaying.PlayPause();
 	}
 

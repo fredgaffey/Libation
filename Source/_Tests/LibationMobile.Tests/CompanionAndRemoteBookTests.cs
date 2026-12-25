@@ -121,6 +121,16 @@ public class CompanionAndRemoteBookTests
 	}
 
 	[TestMethod]
+	public void Conversion_guides_move_along_straight_lines()
+	{
+		var guide = new System.Collections.Generic.List<(double, double)> { (0, 0), (100, 50), (200, 50), (400, 150) };
+		Assert.AreEqual(25, RemoteBookManifest.ConvertPlace(guide, 50));     // half way through the first stretch
+		Assert.AreEqual(50, RemoteBookManifest.ConvertPlace(guide, 150));    // a passage that was cut: where it was cut to
+		Assert.AreEqual(100, RemoteBookManifest.ConvertPlace(guide, 300));
+		Assert.AreEqual(160, RemoteBookManifest.ConvertPlace(guide, 410));   // past the last pair: on at the same pace
+	}
+
+	[TestMethod]
 	public void Chapter_keys_drop_the_number()
 	{
 		Assert.AreEqual("phase lag", RemoteBooks.ChapterKey("12. Phase lag"));
@@ -271,13 +281,29 @@ public class CompanionAndRemoteBookTests
 			Assert.AreEqual(400, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // not moved yet
 			Assert.IsTrue(File.Exists(Path.Combine(folder, "g1.m4b")));
 
-			// Version 2 arrives: it takes over at the same chapter and fraction, and version 1 goes.
+			// Version 2 arrives with no conversion guide: the place is not guessed (it may be cut or rewritten). It starts
+			// at the beginning and says where the listener was; version 1 goes.
 			File.WriteAllBytes(Path.Combine(folder, "g2.m4b"), new byte[4]);
 			Assert.AreEqual("g2.m4b", Path.GetFileName(books.ToLocalBook("remote-ardu")!.Path));
 			await books.PrepareOpenAsync("remote-ardu", settings);
-			Assert.AreEqual(500, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // 300 + half of 400
+			Assert.AreEqual(0, settings.GetPosition("remote-ardu")!.Value.TotalSeconds);
+			var notice = books.TakeVersionNotice("remote-ardu")!;
+			StringAssert.Contains(notice, "“2. Stick”, 50% of the way through");
+			Assert.IsNull(books.TakeVersionNotice("remote-ardu"));    // shown once
 			Assert.IsFalse(File.Exists(Path.Combine(folder, "g1.m4b")));
 			Assert.AreEqual("g2.m4b", File.ReadAllText(Path.Combine(folder, "playing-file.txt")));
+
+			// Version 3 with a guide from version 2: the place moves by it exactly.
+			File.WriteAllText(Path.Combine(folder, "book.json"), """
+				{"version":1,"id":"ardu","title":"ArduPilot","seconds":300,"files":{"bm_george":{"file":"g3.m4b","bytes":4,"seconds":300,
+				 "convert":{"g2.m4b":[[0,0],[300,0],[700,300]]}}}}
+				""");
+			File.WriteAllBytes(Path.Combine(folder, "g3.m4b"), new byte[4]);
+			settings.SetPosition("remote-ardu", System.TimeSpan.FromSeconds(500));
+			books = new RemoteBooks(data);
+			await books.PrepareOpenAsync("remote-ardu", settings);
+			Assert.AreEqual(150, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // half way from 300 to 700 is half way from 0 to 300
+			Assert.IsNull(books.TakeVersionNotice("remote-ardu"));
 		}
 		finally
 		{

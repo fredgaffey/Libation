@@ -16,6 +16,13 @@ public record RemoteChapter(string Title, string File, double Seconds, long Byte
 {
 	/// <summary>Recordings in other voices already uploaded, by voice id. <see cref="File"/> is the best one so far.</summary>
 	public IReadOnlyDictionary<string, RemoteChapter> Voices { get; init; } = new Dictionary<string, RemoteChapter>();
+
+	/// <summary>
+	/// A whole-book file's conversion guide from earlier versions, given by whoever made the book: by old file name,
+	/// [old seconds, new seconds] pairs. A place moves along straight lines between them; old passages that were cut
+	/// all map to the one new place they give.
+	/// </summary>
+	public IReadOnlyDictionary<string, IReadOnlyList<(double From, double To)>> ConvertFrom { get; init; } = new Dictionary<string, IReadOnlyList<(double, double)>>();
 }
 
 /// <summary>A voice the book is (being) recorded in, best first in book.json.</summary>
@@ -89,7 +96,8 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 			var title = Text(root, "title") ?? id;
 			var listed = files.EnumerateObject()
 				.Where(f => Text(f.Value, "file") is not null)
-				.Select(f => (Voice: f.Name, Chapter: new RemoteChapter(title, Text(f.Value, "file")!, Number(f.Value, "seconds") ?? Number(root, "seconds") ?? 0, (long)(Number(f.Value, "bytes") ?? 0))))
+				.Select(f => (Voice: f.Name, Chapter: new RemoteChapter(title, Text(f.Value, "file")!, Number(f.Value, "seconds") ?? Number(root, "seconds") ?? 0, (long)(Number(f.Value, "bytes") ?? 0))
+				{ ConvertFrom = Conversions(f.Value) }))
 				.ToList();
 			return new RemoteBookManifest(id, title, Text(root, "author"), Text(root, "narrator"),
 				listed.FirstOrDefault().Chapter?.Seconds ?? Number(root, "seconds") ?? 0, listed.Take(1).Select(f => f.Chapter).ToList())
@@ -122,6 +130,41 @@ public record RemoteBookManifest(string Id, string Title, string? Author, string
 					voiceList.Add(new RemoteVoice(vid, Text(v, "name") ?? vid));
 		return new RemoteBookManifest(id, Text(root, "title") ?? id, Text(root, "author"), Text(root, "narrator"),
 			chapters.Sum(c => c.Seconds), chapters) { Voices = voiceList };
+	}
+
+	/// <summary>"convert": {"old-file.m4b": [[old seconds, new seconds], …]} in a file's entry.</summary>
+	private static Dictionary<string, IReadOnlyList<(double, double)>> Conversions(JsonElement file)
+	{
+		var guides = new Dictionary<string, IReadOnlyList<(double, double)>>();
+		if (file.ValueKind != JsonValueKind.Object || !file.TryGetProperty("convert", out var convert) || convert.ValueKind != JsonValueKind.Object)
+			return guides;
+		foreach (var old in convert.EnumerateObject())
+		{
+			if (old.Value.ValueKind != JsonValueKind.Array)
+				continue;
+			var pairs = new List<(double, double)>();
+			foreach (var pair in old.Value.EnumerateArray())
+				if (pair.ValueKind == JsonValueKind.Array && pair.GetArrayLength() >= 2 && pair[0].ValueKind == JsonValueKind.Number && pair[1].ValueKind == JsonValueKind.Number)
+					pairs.Add((pair[0].GetDouble(), pair[1].GetDouble()));
+			if (pairs.Count > 0)
+				guides[old.Name] = pairs.OrderBy(p => p.Item1).ToList();
+		}
+		return guides;
+	}
+
+	/// <summary>A place in an old version moved by a conversion guide: along the straight line between the pairs around it.</summary>
+	public static double ConvertPlace(IReadOnlyList<(double From, double To)> guide, double seconds)
+	{
+		if (seconds <= guide[0].From)
+			return Math.Max(0, guide[0].To);
+		for (var i = 0; i + 1 < guide.Count; i++)
+		{
+			var (a, b) = (guide[i], guide[i + 1]);
+			if (seconds < b.From)
+				return b.From > a.From ? a.To + (seconds - a.From) * (b.To - a.To) / (b.From - a.From) : a.To;
+		}
+		// Past the last pair: on at the same pace.
+		return guide[^1].To + (seconds - guide[^1].From);
 	}
 
 	/// <summary>Where each chapter starts on the book's timeline, in seconds, and the end as a last entry.</summary>
@@ -260,7 +303,7 @@ public class RemoteBooks
 
 	/// <summary>The book's own files in its folder, beside the chapters.</summary>
 	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt",
-		"playing-file.txt", "voice-asked", "companion.pdf", "companion-marks.json", "companion-source.txt"];
+		"playing-file.txt", "voice-asked", "version-notice.txt", "companion.pdf", "companion-marks.json", "companion-source.txt"];
 
 	public static bool Owns(string asin) => asin.StartsWith(ASIN_PREFIX, StringComparison.Ordinal);
 
@@ -506,9 +549,28 @@ public class RemoteBooks
 		// The copy on the phone may be the old version, no longer listed: it plays on until the new one is here.
 		if (!e.Manifest.Files.TryGetValue(voice, out var newFile) || e.Playing.Chapters is not [var playingFile] || playingFile.File != newFile.File)
 			return;
-		// Another voice, or a new version of the same one (new chapters, other times): the place moves by chapter title.
-		var newVersion = e.PlayingFile is { } kept && kept != newFile.File;
-		if (before is not null && (before != voice || newVersion) && settings.GetPosition(asin) is { } saved)
+		// The file the place belongs to. Another voice of the same version (still listed) reads the same text: the place
+		// moves by chapter. A new version may be cut or rewritten: only its conversion guide can move the place; without
+		// one the listener is told where they were and chooses where to carry on.
+		var oldFile = e.PlayingFile ?? (before is not null && e.Manifest.Files.TryGetValue(before, out var listedBefore) ? listedBefore.File : null);
+		var sameVersion = oldFile is not null && e.Manifest.Files.Values.Any(f => f.File == oldFile);
+		if (before is not null && oldFile is not null && oldFile != newFile.File && !sameVersion && settings.GetPosition(asin) is { } earlier)
+		{
+			if (newFile.ConvertFrom.TryGetValue(oldFile, out var guide))
+			{
+				var converted = TimeSpan.FromSeconds(Math.Clamp(RemoteBookManifest.ConvertPlace(guide, earlier.TotalSeconds), 0, Math.Max(0, newFile.Seconds - 1)));
+				Console.WriteLine($"Remote book {e.Manifest.Id}: new version {newFile.File}, place {earlier:hh\\:mm\\:ss} to {converted:hh\\:mm\\:ss} by its conversion guide");
+				settings.SetPosition(asin, converted);
+			}
+			else
+			{
+				var oldChapters = await ChaptersBeforeAsync(e, before);
+				File.WriteAllText(Path.Combine(e.Folder, "version-notice.txt"), VersionNotice(e, oldChapters, earlier, newFile));
+				Console.WriteLine($"Remote book {e.Manifest.Id}: new version {newFile.File} with no conversion guide from {oldFile}; the listener chooses where to carry on (was {earlier:hh\\:mm\\:ss})");
+				settings.SetPosition(asin, TimeSpan.Zero);
+			}
+		}
+		else if (before is not null && before != voice && settings.GetPosition(asin) is { } saved)
 		{
 			var from = await ChaptersBeforeAsync(e, before);
 			// The new voice's index comes first in its download: read the chapters from the phone once it is here.
@@ -534,6 +596,32 @@ public class RemoteBooks
 		e.PlayingFile = newFile.File;
 		// The new voice has taken over: the files of the others go (the one being downloaded stays).
 		Tidy(e, keepOtherVoices: false);
+	}
+
+	/// <summary>What the listener is told when a new version arrives with no conversion guide: where they were in the old one.</summary>
+	private static string VersionNotice(Entry e, IReadOnlyList<Mpeg4Lib.Chapter> oldChapters, TimeSpan place, RemoteChapter newFile)
+	{
+		static string Hours(double s) => TimeSpan.FromSeconds(s) is var t && t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m"
+			: t.TotalMinutes >= 1 ? $"{t.Minutes}m" : $"{t.Seconds}s";
+		var oldLength = oldChapters.Count > 0 ? oldChapters[^1].EndOffset.TotalSeconds : 0;
+		var length = oldLength > 0 ? $" ({Hours(oldLength)} before, {Hours(newFile.Seconds)} now)" : "";
+		var where = $"{Hours(place.TotalSeconds)} in";
+		if (oldChapters.LastOrDefault(c => c.StartOffset <= place) is { } chapter)
+		{
+			var through = chapter.Duration > TimeSpan.Zero ? Math.Clamp((place - chapter.StartOffset) / chapter.Duration, 0, 1) : 0;
+			where = $"in “{chapter.Title}”, {through:P0} of the way through ({Hours(place.TotalSeconds)} into the book)";
+		}
+		return $"This is a new version of {e.Manifest.Title}{length}. In the old version you were {where}. It may have been cut or rewritten, so choose where to carry on.";
+	}
+
+	/// <summary>The note to show once, after a new version took over without a conversion guide; null if there is none.</summary>
+	public string? TakeVersionNotice(string asin)
+	{
+		if (Find(asin) is not { } e || !File.Exists(Path.Combine(e.Folder, "version-notice.txt")))
+			return null;
+		var text = File.ReadAllText(Path.Combine(e.Folder, "version-notice.txt"));
+		File.Delete(Path.Combine(e.Folder, "version-notice.txt"));
+		return text;
 	}
 
 	/// <summary>

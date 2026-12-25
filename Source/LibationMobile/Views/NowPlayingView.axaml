@@ -580,6 +580,22 @@
 	</Panel>
 
 
+	<!-- A new version of a My Books book with no conversion guide: where the listener was, and a choice of where to carry on. -->
+	<Border VerticalAlignment="Bottom" Margin="16,0,16,24" Padding="16,14" CornerRadius="12" Background="{StaticResource Slate}"
+		BorderBrush="{StaticResource Lamp}" BorderThickness="1" IsVisible="{Binding HasVersionNotice}">
+		<StackPanel Spacing="12">
+			<TextBlock Text="New version" FontFamily="{StaticResource DisplayFont}" FontSize="20" />
+			<TextBlock Text="{Binding VersionNotice}" FontSize="14" TextWrapping="Wrap" />
+			<Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+				<Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="10,10" CornerRadius="6"
+					Background="{StaticResource Lamp}" Foreground="{StaticResource Ink}" FontWeight="SemiBold"
+					Content="Choose a chapter" Command="{Binding ChooseChapterForNewVersionCommand}" />
+				<Button Grid.Column="1" Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="10,10"
+					Content="From the beginning" Command="{Binding DismissVersionNoticeCommand}" />
+			</Grid>
+		</StackPanel>
+	</Border>
+
 	<!-- Training: how well the block just played was followed. Playback carries on; the card goes in 20 seconds. -->
 	<Border VerticalAlignment="Top" Margin="16,60,16,0" Padding="12,10" CornerRadius="12" Background="{StaticResource Slate}"
 		BorderBrush="{StaticResource Lamp}" BorderThickness="1" IsVisible="{Binding IsAskingBlock}">
