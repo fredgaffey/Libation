@@ -7,8 +7,21 @@ using System.Threading.Tasks;
 
 namespace LibationMobile.ViewModels;
 
-/// <summary>A book in the Archive.</summary>
-public record ArchivedRow(string Asin, string Title, string Author);
+/// <summary>A book in the Archive: the library's row for it, and whether it can be deleted for good (a book from Fred's own server).</summary>
+public partial class ArchivedRow(BookItemViewModel item) : ObservableObject
+{
+	public BookItemViewModel Item { get; } = item;
+	public string Asin => Item.Book.Asin;
+	public string Title => Item.Title;
+	public bool CanDeleteForGood { get; } = RemoteBooks.Owns(item.Book.Asin);
+
+	/// <summary>Delete was tapped once: the next tap deletes for good.</summary>
+	[ObservableProperty]
+	[NotifyPropertyChangedFor(nameof(DeleteText))]
+	private bool isConfirmingDelete;
+
+	public string DeleteText => IsConfirmingDelete ? "Delete for good" : "Delete";
+}
 
 /// <summary>
 /// Deleting a book from the library, and the Archive it goes to (Services/ArchivedBooks.cs). The Archive opens only
@@ -64,7 +77,7 @@ public partial class MainViewModel
 	}
 
 	private void ShowArchiveRows()
-		=> ArchivedRows = Library.ArchivedBooks.Select(b => new ArchivedRow(b.Asin, b.Title, b.Authors)).ToList();
+		=> ArchivedRows = Library.ArchivedItems().Select(i => new ArchivedRow(i)).ToList();
 
 	[RelayCommand]
 	private void RestoreBook(ArchivedRow row)
@@ -73,6 +86,24 @@ public partial class MainViewModel
 		ShowArchiveRows();
 		RefreshPlayableBooks();
 		Library.Message = $"{row.Title} is back in your library.";
+	}
+
+	/// <summary>Delete for a book from Fred's server: the first tap asks, the second deletes its files and entry for good.</summary>
+	[RelayCommand]
+	private void DeleteArchivedBook(ArchivedRow row)
+	{
+		if (!row.CanDeleteForGood)
+			return;
+		if (!row.IsConfirmingDelete)
+		{
+			foreach (var other in ArchivedRows)
+				other.IsConfirmingDelete = false;
+			row.IsConfirmingDelete = true;
+			return;
+		}
+		Library.DeleteForGood(row.Asin);
+		ShowArchiveRows();
+		Library.Message = $"{row.Title} was deleted for good.";
 	}
 
 	[RelayCommand]

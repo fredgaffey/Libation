@@ -140,20 +140,35 @@
 				<TextBlock Grid.Column="1" Text="Archive" FontFamily="{StaticResource DisplayFont}" FontSize="28" VerticalAlignment="Center" Margin="6,0,0,0" />
 			</Grid>
 			<TextBlock Grid.Row="1" Margin="24,4,24,12" FontSize="13" Foreground="{StaticResource Dust}" TextWrapping="Wrap"
-				Text="Books you deleted from your library. They are left out of the library, search, the widget, the listening log and every export. Restore puts one back where you left off." />
+				Text="Books you deleted from your library. They are left out of the library, search, the widget, the listening log and every export. Restore puts one back where you left off. Your own books (from your server) can also be deleted for good." />
 			<ScrollViewer Grid.Row="2" Margin="24,0,24,24">
 				<StackPanel Spacing="4">
 					<TextBlock Text="Nothing here." FontSize="15" Foreground="{StaticResource Dust}" IsVisible="{Binding IsArchiveEmpty}" />
 					<ItemsControl ItemsSource="{Binding ArchivedRows}">
 						<ItemsControl.ItemTemplate>
+							<!-- The library's row (LibraryView.axaml), with Restore, and Delete for a book from Fred's own server. -->
 							<DataTemplate x:DataType="vm:ArchivedRow">
-								<Grid ColumnDefinitions="*,Auto" Margin="0,6">
-									<StackPanel Spacing="2" VerticalAlignment="Center">
-										<TextBlock Text="{Binding Title}" FontSize="16" TextWrapping="Wrap" />
-										<TextBlock Text="{Binding Author}" FontSize="13" Foreground="{StaticResource Dust}" TextTrimming="CharacterEllipsis" />
+								<Grid ColumnDefinitions="*,Auto">
+									<Grid ColumnDefinitions="Auto,*" ColumnSpacing="14" Margin="0,12,8,12">
+										<Border Width="64" Height="64" CornerRadius="3" ClipToBounds="True" Background="{StaticResource Slate}" VerticalAlignment="Top">
+											<Image Source="{Binding Item.Cover}" Stretch="UniformToFill" />
+										</Border>
+										<StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+											<TextBlock Classes="bookTitle" Text="{Binding Item.Title}" FontSize="16" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+											<TextBlock Classes="muted" Text="{Binding Item.Author}" FontSize="13" TextTrimming="CharacterEllipsis" />
+											<TextBlock Classes="muted" Text="{Binding Item.StatusText}" FontSize="12" Margin="0,4,0,0" />
+											<ProgressBar Height="2" MinHeight="2" Margin="0,6,0,0" Minimum="0" Maximum="1" Value="{Binding Item.Progress}"
+												IsVisible="{Binding Item.HasProgress}" Foreground="{StaticResource Lamp}" Background="{StaticResource Hairline}" />
+										</StackPanel>
+									</Grid>
+									<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+										<Button Classes="quiet" Padding="12,8" Content="Restore" HorizontalAlignment="Right"
+											Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).RestoreBookCommand}" CommandParameter="{Binding}" />
+										<Button Classes="quiet" Padding="12,8" Content="{Binding DeleteText}" HorizontalAlignment="Right" IsVisible="{Binding CanDeleteForGood}"
+											Foreground="#E5736A"
+											Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).DeleteArchivedBookCommand}" CommandParameter="{Binding}" />
 									</StackPanel>
-									<Button Grid.Column="1" Classes="quiet" Padding="12,8" Content="Restore" VerticalAlignment="Center"
-										Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).RestoreBookCommand}" CommandParameter="{Binding}" />
+									<Border Grid.ColumnSpan="2" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Hairline}" />
 								</Grid>
 							</DataTemplate>
 						</ItemsControl.ItemTemplate>

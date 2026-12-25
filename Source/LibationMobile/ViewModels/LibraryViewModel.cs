@@ -816,6 +816,28 @@ public partial class LibraryViewModel : ObservableObject
 		SetBooks(audibleBooks);
 	}
 
+	/// <summary>The Archive's rows, built like the library's (cover, author, how far through), for the Archive page only.</summary>
+	public IReadOnlyList<BookItemViewModel> ArchivedItems()
+		=> ArchivedBooks.Select(b =>
+		{
+			var item = new BookItemViewModel(b, DownloadState.NotDownloaded, LoadCoverBytes);
+			RefreshItem(item);
+			return item;
+		}).ToList();
+
+	/// <summary>
+	/// A book from Fred's own server, deleted for good from the Archive: its files and its entry go. Sending add-book
+	/// again brings it back. Audible's books cannot be: Audible keeps them, so they are only restored.
+	/// </summary>
+	public void DeleteForGood(string asin)
+	{
+		if (!RemoteBooks.Owns(asin))
+			return;
+		Remote?.Delete(asin);
+		Archived?.Remove(asin);
+		SetBooks(audibleBooks);
+	}
+
 	/// <summary>Back from the Archive into the library (not downloaded).</summary>
 	public void RestoreBook(string asin)
 	{

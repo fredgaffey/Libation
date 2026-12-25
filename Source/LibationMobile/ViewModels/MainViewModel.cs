@@ -1351,14 +1351,22 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 					await OpenArchiveCommand.ExecuteAsync(null);
 				else if (parts[1] == "restore" && parts.Length > 2)
 				{
-					RestoreBookCommand.Execute(new ArchivedRow(parts[2], parts[2], ""));
+					Library.RestoreBook(parts[2]);
 					parts[1] = parts[2];
+				}
+				else if (parts[1] is "restore" or "forget")
+				{
 				}
 				else if (Library.Find(parts[1]) is { } doomed)
 					try { DeleteFromLibraryCommand.Execute(doomed); }
 					catch (Exception ex) { Console.WriteLine($"LIBATION_TEST archive failed: {ex}"); }
 				else
 					Console.WriteLine($"LIBATION_TEST archive: no row {parts[1]}");
+				if (parts[1] == "forget" && parts.Length > 2)
+				{
+					Library.DeleteForGood(parts[2]);
+					parts[1] = parts[2];
+				}
 				Console.WriteLine($"LIBATION_TEST archive: {Library.ArchivedBooks.Count} archived, open {IsArchiveOpen}, {ArchivedRows.Count} shown; {parts[1]} in library {Library.Find(parts[1]) is not null}; export mentions it {Library.ExportJson().Contains(parts[1])}");
 				break;
 			case "dedupevoiced":
