@@ -233,4 +233,55 @@ public class CompanionAndRemoteBookTests
 			Directory.Delete(data, recursive: true);
 		}
 	}
+
+	[TestMethod]
+	public async System.Threading.Tasks.Task A_new_version_replaces_the_old_once_it_is_here()
+	{
+		var data = Path.Combine(Path.GetTempPath(), "remote-test-" + System.Guid.NewGuid().ToString("N"));
+		var folder = Path.Combine(data, "RemoteBooks", "ardu");
+		Directory.CreateDirectory(folder);
+		try
+		{
+			// Version 2 of George is listed; version 1 is on the phone and was playing.
+			File.WriteAllText(Path.Combine(folder, "book.json"), """
+				{"version":1,"id":"ardu","title":"ArduPilot","seconds":700,"files":{"bm_george":{"file":"g2.m4b","bytes":4,"seconds":700}}}
+				""");
+			File.WriteAllText(Path.Combine(folder, "source.txt"), "http://127.0.0.1:9/book.m4b.json");
+			File.WriteAllText(Path.Combine(folder, "playing-voice.txt"), "bm_george");
+			File.WriteAllText(Path.Combine(folder, "playing-file.txt"), "g1.m4b");
+			File.WriteAllText(Path.Combine(folder, "download-all"), "");
+			File.WriteAllBytes(Path.Combine(folder, "g1.m4b"), new byte[4]);
+			static string Saved(params (string Title, double Seconds)[] list)
+			{
+				var info = new Mpeg4Lib.ChapterInfo();
+				foreach (var (t, sec) in list)
+					info.AddChapter(t, System.TimeSpan.FromSeconds(sec));
+				return System.Text.Json.JsonSerializer.Serialize(LibraryCatalog.ToSaved(info));
+			}
+			File.WriteAllText(Path.Combine(folder, "chapters-g1.json"), Saved(("1. Gyro", 200), ("2. Stick", 400)));
+			File.WriteAllText(Path.Combine(folder, "chapters-g2.json"), Saved(("1. Preface", 100), ("2. Gyro", 200), ("3. Stick", 400)));
+			var settings = new MobileSettings(Path.Combine(data, "settings.json"));
+			settings.SetPosition("remote-ardu", System.TimeSpan.FromSeconds(400));    // half way through "Stick" in version 1
+
+			var books = new RemoteBooks(data);
+			// Until version 2 is here, version 1 plays, offline too, as George.
+			Assert.AreEqual("g1.m4b", Path.GetFileName(books.ToLocalBook("remote-ardu")!.Path));
+			Assert.AreEqual("George", books.ToLocalBook("remote-ardu")!.Narrator);
+			await books.PrepareOpenAsync("remote-ardu", settings);
+			Assert.AreEqual(400, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // not moved yet
+			Assert.IsTrue(File.Exists(Path.Combine(folder, "g1.m4b")));
+
+			// Version 2 arrives: it takes over at the same chapter and fraction, and version 1 goes.
+			File.WriteAllBytes(Path.Combine(folder, "g2.m4b"), new byte[4]);
+			Assert.AreEqual("g2.m4b", Path.GetFileName(books.ToLocalBook("remote-ardu")!.Path));
+			await books.PrepareOpenAsync("remote-ardu", settings);
+			Assert.AreEqual(500, settings.GetPosition("remote-ardu")!.Value.TotalSeconds, 0.01);    // 300 + half of 400
+			Assert.IsFalse(File.Exists(Path.Combine(folder, "g1.m4b")));
+			Assert.AreEqual("g2.m4b", File.ReadAllText(Path.Combine(folder, "playing-file.txt")));
+		}
+		finally
+		{
+			Directory.Delete(data, recursive: true);
+		}
+	}
 }

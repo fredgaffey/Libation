@@ -196,6 +196,14 @@ public class RemoteBooks
 					return target;
 				if (PlayingVoice is { } before && Manifest.Files.TryGetValue(before, out var old) && File.Exists(ChapterPath(this, old)))
 					return Manifest.ForVoice(before);
+				// A new version published under a new name (or the voice taken off the server): the copy on the phone
+				// plays, as an Audible download does, until the new one is all here and takes over.
+				if (PlayingFile is { } kept && kept != file.File && File.Exists(ChapterPath(this, new RemoteChapter("", kept, 0, 0))))
+				{
+					var chapter = new RemoteChapter(target.Title, kept, 0, 0);
+					var seconds = CachedChapters(this, chapter)?.Sum(c => c.Duration.TotalSeconds) ?? target.Seconds;
+					return target with { Chapters = [chapter with { Seconds = seconds }], Seconds = seconds };
+				}
 				return target;
 			}
 		}
@@ -222,7 +230,9 @@ public class RemoteBooks
 		public int ExtrasFailures;
 		/// <summary>The voice id of a single-file manifest's one file.</summary>
 		public string? VoiceOf(RemoteBookManifest m)
-			=> m.IsSingleFile && m.Chapters is [var f] ? Manifest.Files.FirstOrDefault(p => p.Value.File == f.File).Key : null;
+			=> m.IsSingleFile && m.Chapters is [var f]
+				? Manifest.Files.FirstOrDefault(p => p.Value.File == f.File).Key ?? (f.File == PlayingFile ? PlayingVoice : null)
+				: null;
 		/// <summary>Download every chapter (the Download button, and add-book), not only the ones played.</summary>
 		public bool DownloadAll => File.Exists(Path.Combine(Folder, "download-all"));
 		public readonly SemaphoreSlim Wake = new(0);
@@ -493,8 +503,12 @@ public class RemoteBooks
 		if (Find(asin) is not { } e || !e.Manifest.IsSingleFile || e.VoiceOf(e.Playing) is not { } voice)
 			return;
 		var before = e.PlayingVoice;
-		var newFile = e.Manifest.Files[voice];
-		if (before is not null && before != voice && settings.GetPosition(asin) is { } saved)
+		// The copy on the phone may be the old version, no longer listed: it plays on until the new one is here.
+		if (!e.Manifest.Files.TryGetValue(voice, out var newFile) || e.Playing.Chapters is not [var playingFile] || playingFile.File != newFile.File)
+			return;
+		// Another voice, or a new version of the same one (new chapters, other times): the place moves by chapter title.
+		var newVersion = e.PlayingFile is { } kept && kept != newFile.File;
+		if (before is not null && (before != voice || newVersion) && settings.GetPosition(asin) is { } saved)
 		{
 			var from = await ChaptersBeforeAsync(e, before);
 			// The new voice's index comes first in its download: read the chapters from the phone once it is here.
@@ -513,7 +527,7 @@ public class RemoteBooks
 				var oldSeconds = e.Manifest.Files.TryGetValue(before, out var old) ? old.Seconds : from.Sum(c => c.Duration.TotalSeconds);
 				moved = oldSeconds > 0 && newFile.Seconds > 0 ? TimeSpan.FromSeconds(saved.TotalSeconds * newFile.Seconds / oldSeconds) : saved;
 			}
-			Console.WriteLine($"Remote book {e.Manifest.Id}: {before} to {voice}, place {saved:hh\\:mm\\:ss} to {moved:hh\\:mm\\:ss}{(from.Count > 0 && to.Count > 0 ? "" : " (by the whole book's length: no chapter list)")}");
+			Console.WriteLine($"Remote book {e.Manifest.Id}: {(before == voice ? $"new version of {voice} ({newFile.File})" : $"{before} to {voice}")}, place {saved:hh\\:mm\\:ss} to {moved:hh\\:mm\\:ss}{(from.Count > 0 && to.Count > 0 ? "" : " (by the whole book's length: no chapter list)")}");
 			settings.SetPosition(asin, moved);
 		}
 		e.PlayingVoice = voice;
@@ -530,6 +544,10 @@ public class RemoteBooks
 	{
 		try
 		{
+			// The file the place belongs to, from its chapter list kept here: exact even when a new version of the
+			// same voice is now listed under another name.
+			if (e.PlayingFile is { } placeFile && CachedChapters(e, new RemoteChapter("", placeFile, 0, 0)) is { Count: > 0 } kept)
+				return kept;
 			if (e.Manifest.Files.TryGetValue(voice, out var listed))
 				return await ChaptersOfAsync(e, listed);
 			// Its file name, if it was recorded; else the one kept chapter list that belongs to no file listed now.
