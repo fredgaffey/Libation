@@ -310,6 +310,7 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 		var catalog = new LibraryCatalog(dataDirectory);
 		Transcripts = new TranscriptJobs(new BookTranscripts(dataDirectory), catalog.BookPath);
 		Library = new LibraryViewModel(catalog, account, new BookDownloader(catalog, settings), settings, annotations, listeningLog, pdfs);
+		SetUpArchive(dataDirectory);
 		FeedbackNotes.Current = new FeedbackNotes(dataDirectory);
 		FeedbackNotes.Current.Start();
 		remoteBooks = new RemoteBooks(dataDirectory);
@@ -1002,6 +1003,9 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	/// <summary>The app is leaving the front: save and report where the listener is.</summary>
 	public void OnAppBackgrounded()
 	{
+		// The Archive shuts when the app leaves the front: Face ID again to see it.
+		if (IsArchiveOpen)
+			CloseArchive();
 		SyncBookServer(foreground: false);
 		NowPlayingViewModel.SetInBackground(true);
 		NowPlaying?.OnAppBackgrounded();
@@ -1340,6 +1344,22 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 						await Task.Delay(500);
 					Console.WriteLine($"LIBATION_TEST tapbook: picked {parts[3]}; player {(NowPlaying is { } np ? Path.GetFileName(np.Book.Path) : "none")}, streamed {NowPlaying?.IsStreamed}, narrator {NowPlaying?.Book.Narrator}, at {NowPlaying?.Position}, asked {remoteBooks.VoiceAsked(parts[1])}");
 				}
+				break;
+			// "archive:ID" deletes a book from the library; "archive:open" opens the Archive (Face ID, or LIBATION_TEST_OWNER=1).
+			case "archive" when parts.Length > 1:
+				if (parts[1] == "open")
+					await OpenArchiveCommand.ExecuteAsync(null);
+				else if (parts[1] == "restore" && parts.Length > 2)
+				{
+					RestoreBookCommand.Execute(new ArchivedRow(parts[2], parts[2], ""));
+					parts[1] = parts[2];
+				}
+				else if (Library.Find(parts[1]) is { } doomed)
+					try { DeleteFromLibraryCommand.Execute(doomed); }
+					catch (Exception ex) { Console.WriteLine($"LIBATION_TEST archive failed: {ex}"); }
+				else
+					Console.WriteLine($"LIBATION_TEST archive: no row {parts[1]}");
+				Console.WriteLine($"LIBATION_TEST archive: {Library.ArchivedBooks.Count} archived, open {IsArchiveOpen}, {ArchivedRows.Count} shown; {parts[1]} in library {Library.Find(parts[1]) is not null}; export mentions it {Library.ExportJson().Contains(parts[1])}");
 				break;
 			case "dedupevoiced":
 				Console.WriteLine($"LIBATION_TEST dedupevoiced: {voiced.RemoveDuplicates()} removed; left {string.Join(", ", voiced.Books.Select(b => $"{b.Title} ({b.VoiceName})"))}");

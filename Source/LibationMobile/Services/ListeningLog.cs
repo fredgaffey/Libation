@@ -92,9 +92,20 @@ public class ListeningLog
 		elsewhere = Load(elsewherePath, ListeningLogJsonContext.Default.ListElsewhereListening);
 	}
 
+	/// <summary>
+	/// Books deleted from the library (in the Archive): their listening is kept on the phone but left out of everything
+	/// shown or exported (the listening log, the JSON exports), until the book is restored.
+	/// </summary>
+	public Func<string, bool>? IsHidden { get; set; }
+
 	public IReadOnlyList<ListeningSession> Sessions
 	{
-		get { lock (locker) return sessions.ToList(); }
+		get
+		{
+			var hidden = IsHidden;
+			lock (locker)
+				return hidden is null ? sessions.ToList() : sessions.Where(s => !hidden(s.BookId)).ToList();
+		}
 	}
 
 	/// <summary>Listening in other apps, kept apart from <see cref="Sessions"/>, which are this device's own and are timed.</summary>

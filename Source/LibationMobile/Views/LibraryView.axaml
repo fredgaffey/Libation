@@ -82,6 +82,7 @@
 					<MenuFlyout Placement="BottomEdgeAlignedRight">
 						<MenuItem Header="{Binding AccountText}" IsEnabled="False" />
 						<MenuItem Header="Listening log" Command="{Binding ShowLogCommand}" />
+						<MenuItem Header="Archive (Face ID)" Command="{Binding OpenArchiveCommand}" />
 						<MenuItem Header="Copy shown books as JSON" Click="CopyJson_Click" />
 						<MenuItem Header="Save shown books as JSON…" Click="SaveJson_Click" />
 						<MenuItem Header="Sign out" Command="{Binding SignOutCommand}" />
@@ -258,6 +259,8 @@
 											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.CancelDownloadCommand}" CommandParameter="{Binding}" />
 										<MenuItem Header="Remove download" IsVisible="{Binding IsDownloaded}"
 											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RemoveDownloadCommand}" CommandParameter="{Binding}" />
+										<MenuItem Header="Delete from library"
+											Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).DeleteFromLibraryCommand}" CommandParameter="{Binding}" />
 									</MenuFlyout>
 								</Button.Flyout>
 							</Button>

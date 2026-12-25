@@ -28,6 +28,9 @@
 	<!-- Asked only when "Sleep from Apple Health" is connected: sleep a watch app (Garmin Connect, Apple Watch) wrote. -->
 	<key>NSHealthShareUsageDescription</key>
 	<string>Libation reads your sleep from Apple Health to mark where in a book you fell asleep, so you can go back to it. Nothing is written to Apple Health, and nothing leaves your phone.</string>
+	<!-- Asked when the Archive of deleted books is opened. -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID opens the Archive of books you deleted from your library.</string>
 	<!-- Asked when "Ask aloud when I pause on headphones" is turned on: the spoken answer, 0 to 4. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>When you pause on your headphones, Libation can ask how well you followed and listen for you to say a number. It listens only for those few seconds.</string>

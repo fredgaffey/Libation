@@ -795,6 +795,34 @@ public partial class LibraryViewModel : ObservableObject
 
 	private void RefreshItem(BookItemViewModel item) => item.Refresh(settings.GetPosition(item.Book.Asin), settings.GetBookSpeed(item.Book.Asin) ?? settings.Speed);
 
+	/// <summary>Books deleted from the library (Services/ArchivedBooks.cs). Set at start-up.</summary>
+	public ArchivedBooks? Archived { get; set; }
+
+	/// <summary>The books in the Archive, by title.</summary>
+	public IReadOnlyList<CatalogBook> ArchivedBooks { get; private set; } = [];
+
+	/// <summary>Delete a book from the library: into the Archive, its download removed. Its place is kept.</summary>
+	public void ArchiveBook(BookItemViewModel item)
+	{
+		if (Archived is null)
+			return;
+		if (item.State == DownloadState.Downloading)
+			CancelDownload(item);
+		// The space comes back; a book never downloaded has nothing to remove.
+		if (RemoteBooks.Owns(item.Book.Asin) || item.State != DownloadState.NotDownloaded || catalog.IsDownloaded(item.Book.Asin))
+			try { RemoveDownload(item); }
+			catch (System.IO.IOException ex) { Console.WriteLine($"Download of {item.Book.Asin} not all removed: {ex.Message}"); }
+		Archived.Add(item.Book.Asin);
+		SetBooks(audibleBooks);
+	}
+
+	/// <summary>Back from the Archive into the library (not downloaded).</summary>
+	public void RestoreBook(string asin)
+	{
+		Archived?.Remove(asin);
+		SetBooks(audibleBooks);
+	}
+
 	/// <summary>Download on a book from Fred's server in several voices: the voice list is shown first.</summary>
 	public event Action<BookItemViewModel>? RemoteVoiceDownloadRequested;
 
@@ -814,6 +842,12 @@ public partial class LibraryViewModel : ObservableObject
 			books = audibleBooks.Concat(remote.CatalogBooks()).ToList();
 		// A book listed twice, as in a cache saved before repeats were dropped, is one book.
 		books = books.DistinctBy(b => b.Asin).ToList();
+		// Books deleted from the library are kept apart, for the Archive only.
+		if (Archived is { } archive)
+		{
+			ArchivedBooks = books.Where(b => archive.Contains(b.Asin)).OrderBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+			books = books.Where(b => !archive.Contains(b.Asin)).ToList();
+		}
 		// Keep the existing row for a book, so a download in progress survives a sync.
 		var existing = allBooks.ToDictionary(b => b.Book.Asin);
 		allBooks = books

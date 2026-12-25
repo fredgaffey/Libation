@@ -131,6 +131,37 @@
 		<views:SignInView Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsSignInPage}" />
 		<views:BrowserView Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsBrowserPage}" />
 
+		<!-- The Archive: books deleted from the library, opened after Face ID (MainViewModel.Archive.cs). -->
+		<Grid Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsArchiveOpen}" Background="{StaticResource Ink}" RowDefinitions="Auto,Auto,*">
+			<Grid ColumnDefinitions="Auto,*" Margin="12,8,24,0">
+				<Button Classes="transport" Width="48" Height="48" Command="{Binding CloseArchiveCommand}">
+					<PathIcon Data="{StaticResource IconChevronDown}" />
+				</Button>
+				<TextBlock Grid.Column="1" Text="Archive" FontFamily="{StaticResource DisplayFont}" FontSize="28" VerticalAlignment="Center" Margin="6,0,0,0" />
+			</Grid>
+			<TextBlock Grid.Row="1" Margin="24,4,24,12" FontSize="13" Foreground="{StaticResource Dust}" TextWrapping="Wrap"
+				Text="Books you deleted from your library. They are left out of the library, search, the widget, the listening log and every export. Restore puts one back where you left off." />
+			<ScrollViewer Grid.Row="2" Margin="24,0,24,24">
+				<StackPanel Spacing="4">
+					<TextBlock Text="Nothing here." FontSize="15" Foreground="{StaticResource Dust}" IsVisible="{Binding IsArchiveEmpty}" />
+					<ItemsControl ItemsSource="{Binding ArchivedRows}">
+						<ItemsControl.ItemTemplate>
+							<DataTemplate x:DataType="vm:ArchivedRow">
+								<Grid ColumnDefinitions="*,Auto" Margin="0,6">
+									<StackPanel Spacing="2" VerticalAlignment="Center">
+										<TextBlock Text="{Binding Title}" FontSize="16" TextWrapping="Wrap" />
+										<TextBlock Text="{Binding Author}" FontSize="13" Foreground="{StaticResource Dust}" TextTrimming="CharacterEllipsis" />
+									</StackPanel>
+									<Button Grid.Column="1" Classes="quiet" Padding="12,8" Content="Restore" VerticalAlignment="Center"
+										Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).RestoreBookCommand}" CommandParameter="{Binding}" />
+								</Grid>
+							</DataTemplate>
+						</ItemsControl.ItemTemplate>
+					</ItemsControl>
+				</StackPanel>
+			</ScrollViewer>
+		</Grid>
+
 		<!-- The voice list for a book from Fred's server in several voices (MainViewModel.VoicePicker.cs). -->
 		<Panel Grid.Row="0" Grid.RowSpan="4" IsVisible="{Binding IsVoicePickerOpen}">
 			<Border Background="#99000000" PointerPressed="VoicePickerBackdrop_PointerPressed" />
