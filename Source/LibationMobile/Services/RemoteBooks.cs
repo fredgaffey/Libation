@@ -284,6 +284,8 @@ public class RemoteBooks
 		/// <summary>Download every chapter (the Download button, and add-book), not only the ones played.</summary>
 		public bool DownloadAll => File.Exists(Path.Combine(Folder, "download-all"));
 		public readonly SemaphoreSlim Wake = new(0);
+		/// <summary>One companion fetch at a time: the player and the downloads both ask, and share the .partial files.</summary>
+		public readonly SemaphoreSlim CompanionLock = new(1, 1);
 		/// <summary>The file being downloaded now, and how to stop it: another voice chosen meanwhile goes first.</summary>
 		public volatile string? Downloading;
 		public CancellationTokenSource? DownloadCancel;
@@ -840,6 +842,7 @@ public class RemoteBooks
 	{
 		if (e.Manifest.Companion is not { } companion)
 			return true;
+		await e.CompanionLock.WaitAsync();
 		try
 		{
 			var pdf = Path.Combine(e.Folder, "companion.pdf");
@@ -864,6 +867,10 @@ public class RemoteBooks
 			// Tried again by itself with the downloads (FetchExtrasAsync); the book plays without it meanwhile.
 			Console.WriteLine($"Remote book {e.Manifest.Id}: companion not fetched yet: {Redact(e, ex.Message)}");
 			return false;
+		}
+		finally
+		{
+			e.CompanionLock.Release();
 		}
 	}
 
