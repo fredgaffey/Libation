@@ -196,6 +196,8 @@ public class RemoteBooks
 	private const string USER_AGENT = "Libation/1.0 (book download)";
 	private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(2);
 	private static readonly TimeSpan ManifestEvery = TimeSpan.FromMinutes(30);
+	/// <summary>Coming to the front and the refresh button reread every listing, but not more often than this.</summary>
+	private static readonly TimeSpan RereadAtMostEvery = TimeSpan.FromMinutes(1);
 	private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
 	private readonly string root;
@@ -204,6 +206,9 @@ public class RemoteBooks
 
 	/// <summary>A book was added or changed, or a chapter arrived. Raised on a background thread.</summary>
 	public event Action? Changed;
+
+	/// <summary>add-book named this book (its library id): it comes back from the Archive if it was there.</summary>
+	public event Action<string>? Added;
 
 	private sealed class Entry(RemoteBookManifest manifest, string folder, string source, DateTimeOffset added)
 	{
@@ -303,7 +308,7 @@ public class RemoteBooks
 
 	/// <summary>The book's own files in its folder, beside the chapters.</summary>
 	private static readonly HashSet<string> Metadata = ["book.json", "source.txt", "download-all", "voice.txt", "timeline.json", "playing-voice.txt",
-		"playing-file.txt", "voice-asked", "version-notice.txt", "companion.pdf", "companion-marks.json", "companion-source.txt"];
+		"playing-file.txt", "voice-asked", "version-notice.txt", "updated", "companion.pdf", "companion-marks.json", "companion-source.txt"];
 
 	public static bool Owns(string asin) => asin.StartsWith(ASIN_PREFIX, StringComparison.Ordinal);
 
@@ -408,6 +413,7 @@ public class RemoteBooks
 			var added = books.TryGetValue(manifest.Id, out var old) ? old.Added : DateTimeOffset.UtcNow;
 			books[manifest.Id] = entry = new Entry(manifest, folder, url.ToString(), added) { ManifestRead = DateTimeOffset.UtcNow };
 		}
+		Added?.Invoke(ASIN_PREFIX + manifest.Id);
 		Changed?.Invoke();
 		Start(entry);
 		File.WriteAllText(Path.Combine(folder, "download-all"), "");
@@ -423,6 +429,42 @@ public class RemoteBooks
 			all = books.Values.ToList();
 		foreach (var e in all)
 			Start(e);
+	}
+
+	/// <summary>
+	/// Read every book's listing again now (the app coming to the front, the refresh button), whatever
+	/// <see cref="ManifestEvery"/> says but at most once a minute each, then start what it needs downloading.
+	/// </summary>
+	public async Task RefreshAllAsync()
+	{
+		List<Entry> all;
+		lock (locker)
+			all = books.Values.ToList();
+		foreach (var e in all)
+		{
+			if (DateTimeOffset.UtcNow - e.ManifestRead >= RereadAtMostEvery)
+				await RereadManifestAsync(e);
+			// Asked for now: a file that was missing or failed is tried again at once, not after its wait.
+			lock (e.Retry)
+				e.Retry.Clear();
+			Start(e);
+		}
+	}
+
+	/// <summary>
+	/// For the library row: "New version, 40%" while a new version comes down and the old one plays on,
+	/// "Updated" once it is here, until the book is next opened. Null otherwise.
+	/// </summary>
+	public string? VersionText(string asin)
+	{
+		if (Find(asin) is not { Manifest.IsSingleFile: true } e || e.Target.Chapters is not [var file])
+			return null;
+		if (File.Exists(ChapterPath(e, file)))
+			return File.Exists(Path.Combine(e.Folder, "updated")) ? "Updated" : null;
+		var kept = e.PlayingFile;
+		var oldHere = kept is not null && kept != file.File && !e.Manifest.Files.Values.Any(f => f.File == kept)
+			&& File.Exists(ChapterPath(e, new RemoteChapter("", kept, 0, 0)));
+		return oldHere ? $"New version, {Fraction(asin):P0}" : null;
 	}
 
 	private void Start(Entry e)
@@ -543,6 +585,8 @@ public class RemoteBooks
 	/// </summary>
 	public async Task PrepareOpenAsync(string asin, MobileSettings settings)
 	{
+		if (Find(asin) is { } opened && File.Exists(ChapterPath(opened, opened.Playing.Chapters.FirstOrDefault() ?? new RemoteChapter("", "-", 0, 0))))
+			File.Delete(Path.Combine(opened.Folder, "updated"));
 		if (Find(asin) is not { } e || !e.Manifest.IsSingleFile || e.VoiceOf(e.Playing) is not { } voice)
 			return;
 		var before = e.PlayingVoice;
@@ -963,6 +1007,10 @@ public class RemoteBooks
 					throw new InvalidDataException($"got {length} bytes, book.json says {chapter.Bytes}");
 				}
 				File.Move(partial, path, overwrite: true);
+				Console.WriteLine($"Remote book {e.Manifest.Id}: {chapter.File} complete, {length / 1e6:0} MB");
+				// A new version of a whole-book file, the old one on the phone: the row says "Updated" until it is opened.
+				if (manifest.IsSingleFile && e.PlayingFile is { } kept && kept != chapter.File && !e.Manifest.Files.Values.Any(f => f.File == kept))
+					File.WriteAllText(Path.Combine(e.Folder, "updated"), "");
 				lock (e.Retry)
 					e.Retry.Remove(chapter.File);
 				if (e.Wanted == index)
@@ -1077,11 +1125,18 @@ public class RemoteBooks
 				.Append(m.Title).Append(m.Author ?? "").Append(m.Narrator ?? "");
 			var changed = !Names(manifest).SequenceEqual(Names(e.Manifest));
 			var extrasChanged = manifest.Cover != e.Manifest.Cover || manifest.Companion != e.Manifest.Companion;
+			var before = Names(e.Manifest).ToHashSet();
 			e.Manifest = manifest;
 			if (extrasChanged)
 				(e.ExtrasDone, e.ExtrasFailures, e.ExtrasRetryAt) = (false, 0, DateTimeOffset.MinValue);
 			if (changed)
 			{
+				var added = manifest.Chapters.Concat(manifest.Files.Values).Select(c => c.File).Where(f => !before.Contains(f)).Distinct().ToList();
+				Console.WriteLine($"Remote book {manifest.Id}: listing changed{(added.Count > 0 ? $", new files {string.Join(", ", added)}" : "")}");
+				// A book with something already on the phone takes its new version down at once, as an Audible download does.
+				if (!e.DownloadAll && Directory.EnumerateFiles(e.Folder).Select(Path.GetFileName).Any(n => n is not null && before.Contains(n)
+						&& n != manifest.Cover && n != manifest.Companion?.Pdf && n != manifest.Companion?.Marks))
+					File.WriteAllText(Path.Combine(e.Folder, "download-all"), "");
 				Tidy(e, keepOtherVoices: true);
 				Changed?.Invoke();
 			}

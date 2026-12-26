@@ -321,6 +321,15 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 			_ = SwitchRemoteToDownloadAsync();
 			_ = ShowRemoteCoverAsync();
 		});
+		// add-book again brings a book back from the Archive, as FROM-APP-AGENT.md Update 8 says.
+		remoteBooks.Added += asin => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+		{
+			if (!archivedBooks.Contains(asin))
+				return;
+			archivedBooks.Remove(asin);
+			Console.WriteLine($"Remote book {asin}: added again, so back from the Archive");
+			Library.RefreshRemote();
+		});
 		remoteBooks.ResumeAll();
 		Library.RefreshRemote();
 		Library.RemoteVoiceDownloadRequested += item => ShowVoicePicker(item.Book.Asin, item.Title, downloads: true);
@@ -996,6 +1005,8 @@ public partial class MainViewModel : ObservableObject, ILoginChoiceEager
 	{
 		SyncBookServer(foreground: true);
 		_ = Podcasts.RefreshQuietlyAsync();
+		// My Books: a new version published while the app was away shows, and comes down, as soon as it is back.
+		_ = remoteBooks.RefreshAllAsync();
 		NowPlayingViewModel.SetInBackground(false);
 		if (!account.IsSignedIn)
 			return;

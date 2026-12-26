@@ -121,13 +121,16 @@ public partial class BookItemViewModel : ObservableObject
 		this.loadCoverBytes = loadCoverBytes;
 	}
 
+	/// <summary>A My Books book's new version: "New version, 40%" or "Updated" (Services/RemoteBooks.cs).</summary>
+	public string? VersionText { get; set; }
+
 	/// <summary>How far through the book, and how long is left at the given speed.</summary>
 	public void Refresh(TimeSpan? position, double speed)
 	{
 		var length = Book.Length;
 		var at = position ?? TimeSpan.Zero;
 		Progress = length > TimeSpan.Zero ? Math.Clamp(at / length, 0, 1) : 0;
-		StatusText = State switch
+		StatusText = VersionText is { } version && version != "Updated" ? version : (VersionText is null ? "" : "Updated · ") + State switch
 		{
 			// Past the download's share, the file is here and being made playable offline: not stalled at 90%.
 			DownloadState.Downloading when IsWaitingForWifi => "Waiting for Wi-Fi · ⋯ to download now on mobile data",
@@ -358,6 +361,9 @@ public partial class LibraryViewModel : ObservableObject
 		RemoteLog.Nudge(checkCommands: true);
 		IsSyncing = true;
 		Message = null;
+		// My Books first: their listings are read again whether or not Audible answers.
+		if (Remote is { } remote)
+			await remote.RefreshAllAsync();
 		try
 		{
 			var api = await account.GetApiAsync();
@@ -889,6 +895,7 @@ public partial class LibraryViewModel : ObservableObject
 				// On the same scale as an Audible download's, whose last tenth is making the file playable: a remote
 				// file plays as it is, so its download is the whole bar's first 90%.
 				item.DownloadProgress = remoteBooks.Fraction(item.Book.Asin) * BookDownloader.DOWNLOAD_SHARE;
+				item.VersionText = remoteBooks.VersionText(item.Book.Asin);
 				RefreshItem(item);
 				item.ReloadCoverIfMissing();
 			}

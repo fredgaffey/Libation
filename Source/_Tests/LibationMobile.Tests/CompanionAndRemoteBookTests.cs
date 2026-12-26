@@ -310,4 +310,77 @@ public class CompanionAndRemoteBookTests
 			Directory.Delete(data, recursive: true);
 		}
 	}
+	[TestMethod]
+	public async System.Threading.Tasks.Task Refresh_finds_a_new_version_shows_it_on_the_row_and_downloads_it()
+	{
+		var data = Path.Combine(Path.GetTempPath(), "remote-test-" + System.Guid.NewGuid().ToString("N"));
+		var folder = Path.Combine(data, "RemoteBooks", "short");
+		Directory.CreateDirectory(folder);
+		var served = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>();
+		var port = 18000 + System.Random.Shared.Next(2000);
+		using var listener = new System.Net.HttpListener();
+		listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+		listener.Start();
+		_ = System.Threading.Tasks.Task.Run(async () =>
+		{
+			while (listener.IsListening)
+			{
+				System.Net.HttpListenerContext c;
+				try { c = await listener.GetContextAsync(); }
+				catch { return; }
+				if (served.TryGetValue(c.Request.Url!.AbsolutePath.TrimStart('/'), out var body))
+				{
+					c.Response.ContentLength64 = body.Length;
+					await c.Response.OutputStream.WriteAsync(body);
+				}
+				else
+					c.Response.StatusCode = 404;
+				c.Response.Close();
+			}
+		});
+		try
+		{
+			static byte[] Listing(string file, int bytes) => System.Text.Encoding.UTF8.GetBytes(
+				"{\"version\":1,\"id\":\"short\",\"title\":\"ArduPilot short\",\"seconds\":60,\"files\":{\"bm_george\":{\"file\":\"" + file + "\",\"bytes\":" + bytes + ",\"seconds\":60}}}");
+			// Version 1 is on the phone, streamed (no download-all) and played.
+			served["short.m4b.json"] = Listing("s1.m4b", 4);
+			File.WriteAllBytes(Path.Combine(folder, "book.json"), Listing("s1.m4b", 4));
+			File.WriteAllText(Path.Combine(folder, "source.txt"), $"http://127.0.0.1:{port}/short.m4b.json");
+			File.WriteAllText(Path.Combine(folder, "playing-voice.txt"), "bm_george");
+			File.WriteAllText(Path.Combine(folder, "playing-file.txt"), "s1.m4b");
+			File.WriteAllBytes(Path.Combine(folder, "s1.m4b"), new byte[4]);
+			var books = new RemoteBooks(data);
+			Assert.IsNull(books.VersionText("remote-short"));
+
+			// Version 2 is published; the app comes to the front.
+			served["short.m4b.json"] = Listing("s2.m4b", 1000);
+			await books.RefreshAllAsync();
+			var text = books.VersionText("remote-short");
+			Assert.IsTrue(text is null || text.StartsWith("New version, "), text);
+			Assert.IsTrue(File.Exists(Path.Combine(folder, "download-all")));    // streamed before, but it comes down now
+
+			// The file is uploaded: it downloads by itself, the row says "Updated" until the book is opened.
+			served["s2.m4b"] = new byte[1000];
+			await books.RefreshAllAsync();    // within the minute: not read again, but the download is woken
+			for (var i = 0; i < 100 && !File.Exists(Path.Combine(folder, "s2.m4b")); i++)
+				await System.Threading.Tasks.Task.Delay(100);
+			Assert.IsTrue(File.Exists(Path.Combine(folder, "s2.m4b")));
+			for (var i = 0; i < 20 && books.VersionText("remote-short") != "Updated"; i++)
+				await System.Threading.Tasks.Task.Delay(50);
+			Assert.AreEqual("Updated", books.VersionText("remote-short"));
+			await books.PrepareOpenAsync("remote-short", new MobileSettings(Path.Combine(data, "settings.json")));
+			Assert.IsNull(books.VersionText("remote-short"));
+
+			// add-book again names the book, so it can come back from the Archive.
+			string? added = null;
+			books.Added += id => added = id;
+			await books.AddAsync($"http://127.0.0.1:{port}/short.m4b.json");
+			Assert.AreEqual("remote-short", added);
+		}
+		finally
+		{
+			listener.Stop();
+			Directory.Delete(data, recursive: true);
+		}
+	}
 }
